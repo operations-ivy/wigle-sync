@@ -5,14 +5,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Drive replay</title>
 <style>
+  /* The Retro CRT theme (Terminus, as on wigle-console). */
+  @font-face { font-family: "Terminus"; src: url("{{ url_for('static', filename='fonts/terminus.woff2') }}") format("woff2"); font-display: swap; }
   :root {
     color-scheme: dark;
-    --surface: #1a1a19; --surface-2: #242423; --line: #3a3a37;
-    --ink: #f0efec; --ink-2: #c3c2b7; --ink-3: #94938a;
+    --surface: #111318; --surface-2: #161b24; --line: #3a4350;
+    --ink: #93b3d7; --ink-2: #7f9bbd; --ink-3: #5a6a80;
+    --wifi: #3e9fe1; --ble: #b98af0; --bt: #cfd2a8;
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: var(--surface); color: var(--ink);
-               font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+               font: 14px/1.45 "Terminus", monospace; }
   body { display: flex; flex-direction: column; }
   header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; padding: 12px 16px;
            border-bottom: 1px solid var(--line); }
@@ -80,7 +83,11 @@
 <script src="{{ url_for('static', filename='d3.v7.9.0.min.js') }}"></script>
 <script>
 "use strict";
-const KIND_COLOUR = ["#3987e5", "#d95926", "#199e70"];
+// Colors from the page's CSS variables; the canvas needs them as strings.
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const rgba = (hex, a) => `rgba(${[1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)).join(", ")}, ${a})`;
+const INK = css("--ink"), INK_2 = css("--ink-2"), INK_3 = css("--ink-3"), SURFACE = css("--surface");
+const KIND_COLOUR = [css("--wifi"), css("--ble"), css("--bt")];
 const KIND_LABEL = ["Wi-Fi", "BLE", "Bluetooth"];
 const num = d3.format(",");
 const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -113,7 +120,7 @@ function stage(id, onDraw) {
   return s;
 }
 function drawGhost(s, g, alpha) {
-  g.fillStyle = `rgba(195, 194, 183, ${alpha})`;
+  g.fillStyle = rgba(INK_2, alpha);
   const size = Math.max(1, Math.min(4, 25 * s.fit * s.k));
   for (let i = 0; i < ghost.length; i += 2) {
     const x = s.x(ghost[i]), y = s.y(ghost[i + 1]);
@@ -163,7 +170,7 @@ const replay = (() => {
     }
     g.globalAlpha = 1;
     if (c) {
-      g.fillStyle = "#f0efec"; g.strokeStyle = "#1a1a19"; g.lineWidth = 2;
+      g.fillStyle = INK; g.strokeStyle = SURFACE; g.lineWidth = 2;
       g.beginPath(); g.arc(sx / c, sy / c, 6, 0, 7); g.fill(); g.stroke();
     }
     let total = 0, fresh = 0; const kinds = [0, 0, 0];
@@ -185,11 +192,11 @@ const replay = (() => {
     const y = d3.scaleLinear([0, d3.max(bins, b => b.length) || 1], [h - m.b, 2]);
     svg.append("g").selectAll("rect").data(bins).join("rect")
       .attr("x", b => tl.x(b.x0) + 1).attr("width", b => Math.max(1, tl.x(b.x1) - tl.x(b.x0) - 2))
-      .attr("y", b => y(b.length)).attr("height", b => y(0) - y(b.length)).attr("rx", 1.5).attr("fill", "#94938a");
+      .attr("y", b => y(b.length)).attr("height", b => y(0) - y(b.length)).attr("rx", 1.5).attr("fill", INK_3);
     const d = data.drives[drive], t = d3.scaleTime([new Date(d.start * 1000), new Date((d.start + duration) * 1000)], [0, w]);
     svg.append("g").attr("class", "axis").attr("transform", `translate(0,${h - m.b})`)
       .call(d3.axisBottom(t).ticks(Math.max(3, w / 110)).tickSize(3)).select(".domain").remove();
-    tl.head = svg.append("line").attr("y1", 0).attr("y2", h - m.b).attr("stroke", "#f0efec").attr("stroke-width", 2);
+    tl.head = svg.append("line").attr("y1", 0).attr("y2", h - m.b).attr("stroke", INK).attr("stroke-width", 2);
     const seek = e => { cursor = Math.max(0, Math.min(duration, tl.x.invert(d3.pointer(e, svg.node())[0]))); draw(); };
     svg.call(d3.drag().container(svg.node()).on("start drag", seek));
     svg.on("click", seek);
