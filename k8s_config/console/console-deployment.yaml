@@ -15,7 +15,19 @@ spec:
       labels:
         app: wigle-console
     spec:
+      # bricktop (the amd64 i9) is tainted chuck.io/amd64; this pod may run there.
+      tolerations:
+      - {key: chuck.io/amd64, operator: Exists, effect: NoSchedule}
       topologySpreadConstraints:
+      # One pod on bricktop (amd64) and one on a Pi (arm64), so the pair
+      # doesn't share a node type. Soft: either one alone takes both.
+      - maxSkew: 1
+        topologyKey: kubernetes.io/arch
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app: wigle-console
+        matchLabelKeys: ["pod-template-hash"]
       - maxSkew: 1
         topologyKey: kubernetes.io/hostname
         # Soft: with only one schedulable node left, both still run.
