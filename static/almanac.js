@@ -3,8 +3,10 @@
 (() => {
   "use strict";
 
-  const KINDS = [["wifi", "Wi-Fi", "#05d9e8"], ["ble", "BLE", "#9d4edd"], ["bt", "Bluetooth", "#f9c80e"]];
-  const CYAN = "#05d9e8", SEEN = "#3a2a6e", RETRY_MS = 30000;
+  // Colors come from the console's CSS variables, so the charts follow its theme.
+  const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  const KINDS = [["wifi", "Wi-Fi", css("--cyan")], ["ble", "BLE", css("--violet")], ["bt", "Bluetooth", css("--amber")]];
+  const CYAN = css("--cyan"), SEEN = css("--line-bright"), PANEL = css("--panel"), RETRY_MS = 30000;
   const num = d3.format(","), si = d3.format("~s"), pct = d3.format(".1%");
   const when = d3.timeFormat("%b %-d %H:%M"), day = d3.timeFormat("%b %-d");
   const $ = id => document.getElementById(id);
@@ -78,7 +80,7 @@
     axes(svg, x, y, w, h, m);
     svg.append("path").datum(pts).attr("fill", "none").attr("stroke", CYAN).attr("stroke-width", 2)
       .attr("d", d3.line(p => x(p.at), p => y(p.total)).curve(d3.curveMonotoneX));
-    const dot = svg.append("circle").attr("r", 5).attr("fill", CYAN).attr("stroke", "#0e0a1e").attr("stroke-width", 2).attr("visibility", "hidden");
+    const dot = svg.append("circle").attr("r", 5).attr("fill", CYAN).attr("stroke", PANEL).attr("stroke-width", 2).attr("visibility", "hidden");
     svg.append("rect").attr("x", m.l).attr("y", m.t).attr("width", w - m.l - m.r).attr("height", h - m.t - m.b).attr("fill", "transparent")
       .on("mousemove", e => {
         const p = pts[d3.bisectCenter(pts.map(q => +q.at), +x.invert(d3.pointer(e)[0]))];
@@ -96,7 +98,7 @@
     const names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     const w = widthOf("alm-heat"), cell = (w - 36) / 24, h = cell * 7 + 20;
     const svg = svgIn("alm-heat", w, h, "Sightings by weekday and hour");
-    const peak = d3.max(grid.flat()) || 1, colour = d3.scaleSequential(d3.interpolateRgb("#123a4a", CYAN)).domain([0, Math.sqrt(peak)]);
+    const peak = d3.max(grid.flat()) || 1, colour = d3.scaleSequential(d3.interpolateRgb(css("--line"), CYAN)).domain([0, Math.sqrt(peak)]);
     grid.forEach((row, d) => {
       svg.append("text").attr("x", 30).attr("y", d * cell + cell / 2).attr("dy", ".32em").attr("text-anchor", "end").text(names[d]);
       row.forEach((v, hr) => {
