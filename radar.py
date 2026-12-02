@@ -5,20 +5,26 @@ Data comes from WiGLE, not the Pi: each finished upload has a KML of the
 networks it located (/file/kml/<transid>). An upload never changes once
 processed, so each KML is fetched once and kept.
 
-- The newest RADAR_UPLOADS uploads ("drives") are kept in full: position,
+- The newest RADAR_UPLOADS local uploads ("drives") are kept in full: position,
   time and type for each network, plus whether this is the first drive (of
   those held here) that saw it.
-- Up to GHOST_UPLOADS older ones are kept only as coarse positions, for the
-  faint streets under the replay: networks line the roads, so years of
-  drives draw the street grid without a map. They're fetched a few
+- Uploads that reach more than TRIP_KM from home are trips (a road trip
+  splits into many uploads). Those among the newest RADAR_UPLOADS +
+  TRIP_UPLOADS are kept in full too, so a trip doesn't push the local
+  drives out, and the page joins each run of them into one trip with its
+  stops. Older trips are dropped: far from home, they'd draw no streets.
+- Up to GHOST_UPLOADS older local uploads are kept only as coarse positions,
+  for the faint streets under the replay: networks line the roads, so years
+  of drives draw the street grid without a map. They're fetched a few
   per refresh, to go easy on WiGLE's API.
 
 Network names never leave parse_kml. Network IDs are only used to tell repeat
 sightings from first ones, as an in-memory hash, and never leave this module.
 Positions leave as metres from the centre, never as coordinates.
 
-The centre is the median of the recent contacts (drives start and end at
-home), or RADAR_CENTER ("lat,lon", from the wigle-sync Secret) when set.
+The centre is home: RADAR_CENTER ("lat,lon", from the wigle-sync Secret) when
+set, otherwise estimated from where the uploads' middles cluster (drives
+start and end at home, trips are spread far apart).
 
 The page's JSON is built once per refresh and kept gzipped: building it on
 request OOM-killed a 192Mi pod (2026-10-30).
@@ -28,6 +34,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import itertools
 import html
 import json
 import math
@@ -36,6 +43,7 @@ import re
 import statistics
 import threading
 import time
+from collections import Counter
 from datetime import datetime
 from typing import Any
 
@@ -49,11 +57,24 @@ log = brick_observe.get_logger(__name__)
 
 RADAR_UPLOADS = int(os.environ.get("RADAR_UPLOADS", "12"))
 GHOST_UPLOADS = int(os.environ.get("GHOST_UPLOADS", "60"))
+# Newer trip uploads than this many are kept in full on top of RADAR_UPLOADS.
+TRIP_UPLOADS = int(os.environ.get("RADAR_TRIP_UPLOADS", "16"))
+# An upload is a trip when most of it lies farther than this from home.
+TRIP_KM = float(os.environ.get("RADAR_TRIP_KM", "50"))
+# A gap between a trip's uploads longer than this is a stop, and plays as
+# STOP_PAUSE_S instead of its real length.
+STOP_S = 1800
+STOP_PAUSE_S = 60
+# Home is estimated on a grid this many degrees wide (about 5 km).
+HOME_CELL_DEG = 0.05
 # New KMLs fetched per refresh beyond the recent drives, so filling the ghost
 # layer takes a few refreshes instead of one burst against WiGLE.
 FETCHES_PER_REFRESH = int(os.environ.get("RADAR_FETCHES_PER_REFRESH", "5"))
 # The page's first view holds this share of the contacts.
 VIEW_SHARE = 0.95
+# How far an upload reaches is this share of its positions' distances, so a
+# stray far fix doesn't make a trip.
+REACH_SHARE = 0.98
 # The ghost layer is quantised to cells this wide.
 GHOST_CELL_M = 25
 # A gap this long in a drive's timestamps is a clock step, not a stop: brick69
@@ -159,6 +180,112 @@ def ghost_cells(cells, center: tuple[float, float]) -> list[int]:
     return [v for cell in sorted(seen) for v in cell]
 
 
+def _cells(points) -> set[tuple[float, float]]:
+    """An upload's positions at about 11 m, as the ghost layer keeps them."""
+    return {(round(p[0], 4), round(p[1], 4)) for p in points}
+
+
+def _middle(positions) -> tuple[float, float]:
+    """The median latitude and longitude of (lat, lon) pairs."""
+    lats, lons = zip(*positions, strict=True)
+    return statistics.median(lats), statistics.median(lons)
+
+
+def reach_m(positions, center: tuple[float, float]) -> float:
+    """How far an upload reaches from the centre, in metres: the REACH_SHARE
+    percentile of its positions' distances."""
+    lat0, lon0 = map(math.radians, center)
+    dists = sorted(math.hypot(*_metres(p[0], p[1], lat0, lon0)) for p in positions)
+    return dists[int(REACH_SHARE * (len(dists) - 1))] if dists else 0.0
+
+
+def is_trip(positions, center: tuple[float, float]) -> bool:
+    return reach_m(positions, center) > TRIP_KM * 1000
+
+
+def home_estimate(middles: list[tuple[float, float]]) -> tuple[float, float] | None:
+    """Home, from each upload's middle: local drives cluster around it and a
+    trip's uploads spread out, so take the busiest grid cell (with its
+    neighbours, so a home on a cell edge isn't split) and the median there."""
+    if not middles:
+        return None
+
+    def cell(p):
+        return math.floor(p[0] / HOME_CELL_DEG), math.floor(p[1] / HOME_CELL_DEG)
+
+    def near(a, b):
+        return abs(a[0] - b[0]) <= 1 and abs(a[1] - b[1]) <= 1
+
+    votes = Counter(cell(p) for p in middles)
+    best = max(votes, key=lambda c: (sum(n for o, n in votes.items() if near(c, o)), votes[c]))
+    return _middle(p for p in middles if near(cell(p), best))
+
+
+def trip_timeline(spans: list[tuple[int, int]]) -> tuple[list[int], list[dict[str, int]], int]:
+    """A trip's uploads (start, end), oldest first, on one clock: where each
+    starts, the stops (a gap over STOP_S plays as STOP_PAUSE_S; "at" is where
+    it starts, "s" its real length), and the whole length, in seconds."""
+    offsets, stops, at, last_end = [], [], 0, None
+    for start, end in spans:
+        if last_end is not None:
+            gap = max(0, start - last_end)
+            if gap > STOP_S:
+                stops.append({"at": at, "s": gap})
+                gap = STOP_PAUSE_S
+            at += gap
+        offsets.append(at)
+        at += max(0, end - start)
+        last_end = end
+    return offsets, stops, at
+
+
+def trip_runs(chron: list[str], trips: set[str], spans: dict[str, tuple[int, int]]) -> list[list[str]]:
+    """The trips: each run of trip uploads in `chron` (every kept upload,
+    oldest first). A local upload in between ends a trip (home again),
+    unless it carries on from the trip with no stop, like the last miles
+    home: then it's part of it. `spans` has (start, end) of the uploads
+    held in full; ghosts never join. Each pass extends from uploads it has
+    just joined, so a chain of them (setting off, or arriving) joins whole."""
+
+    def joined(a: str, b: str) -> bool:
+        return a in spans and b in spans and abs(spans[b][0] - spans[a][1]) <= STOP_S
+
+    member = set(trips)
+    for a, b in itertools.pairwise(chron):  # onwards from a trip
+        if a in member and b not in member and joined(a, b):
+            member.add(b)
+    for b, a in itertools.pairwise(reversed(chron)):  # back from a trip
+        if b in member and a not in member and joined(a, b):
+            member.add(a)
+    runs, run = [], []
+    for t in chron:
+        if t in member:
+            run.append(t)
+        elif run:
+            runs.append(run)
+            run = []
+    if run:
+        runs.append(run)
+    return runs
+
+
+def trip_summary(members: list[int], drives: list[dict[str, Any]]) -> dict[str, Any]:
+    """A trip's entry on the page, from its drives' indices, oldest first."""
+    legs = [drives[i] for i in members]
+    offsets, stops, duration = trip_timeline([(d["start"], d["end"]) for d in legs])
+    return {
+        "drives": members,
+        "offsets": offsets,
+        "stops": stops,
+        "duration": duration,
+        "start": legs[0]["start"],
+        "end": legs[-1]["end"],
+        "contacts": sum(d["contacts"] for d in legs),
+        "new": sum(d["new"] for d in legs),
+        "kinds": {k: sum(d["kinds"][k] for d in legs) for k in KINDS},
+    }
+
+
 def empty_page() -> dict[str, Any]:
     return {
         "at": 0,
@@ -167,6 +294,7 @@ def empty_page() -> dict[str, Any]:
         "kinds": KINDS,
         "drives": [],
         "points": [],
+        "trips": [],
         "ghost": [],
         "ghost_drives": 0,
     }
@@ -177,8 +305,11 @@ class Radar:
         self.auth = auth
         self.center = center
         self._lock = threading.Lock()
-        self._recent: dict[str, list] = {}  # transid -> parse_kml points, newest drives
-        self._ghost: dict[str, set] = {}  # transid -> {(lat, lon) at ~11 m}, older drives
+        self._recent: dict[str, list] = {}  # transid -> parse_kml points, newest drives and trips
+        self._ghost: dict[str, set] = {}  # transid -> {(lat, lon) at ~11 m}, older local drives
+        self._trips: set[str] = set()  # the uploads in _recent that are trips
+        self._far: set[str] = set()  # older trips, dropped: not fetched again as ghosts
+        self._home = center  # RADAR_CENTER, or estimated by _settle()
         self._keys: dict[str, set] = {}  # transid -> network keys, for first sightings
         self._order: list[str] = []  # every kept transid, newest first
         self._page = gzip.compress(json.dumps(empty_page()).encode())  # gzipped JSON, see build_page()
@@ -197,11 +328,16 @@ class Radar:
     def refresh(self) -> None:
         uploads = self._get("/file/transactions", pagestart=0, pageend=100).json().get("results", [])
         done = [u["transid"] for u in uploads if u.get("status") == "D" and (u.get("totalGps") or 0) > 0]
-        recent, older = done[:RADAR_UPLOADS], done[RADAR_UPLOADS : RADAR_UPLOADS + GHOST_UPLOADS]
+        # Uploads in the window are fetched in full; _settle() then keeps the
+        # newest RADAR_UPLOADS local ones and every trip, and makes ghosts of
+        # the other local ones.
+        window = done[: RADAR_UPLOADS + TRIP_UPLOADS]
+        older = done[len(window) : len(window) + GHOST_UPLOADS]
+        recent = set(window)
         budget = FETCHES_PER_REFRESH
         try:
-            for transid in recent + older:
-                if transid in self._recent or transid in self._ghost:
+            for transid in window + older:
+                if transid in self._recent or transid in self._ghost or transid in self._far:
                     continue
                 if transid not in recent:
                     if budget <= 0:
@@ -214,7 +350,7 @@ class Radar:
                     if transid in recent:
                         self._recent[transid] = points
                     else:
-                        self._ghost[transid] = {(round(p[0], 4), round(p[1], 4)) for p in points}
+                        self._ghost[transid] = _cells(points)
                 log.info(
                     "Radar loaded an upload",
                     transid=transid,
@@ -224,17 +360,56 @@ class Radar:
         finally:
             # Even when a fetch fails partway, show what did load: otherwise a
             # pod holds every recent drive and shows none until the next refresh.
-            self._settle(done, recent, older)
+            self._settle(done, window, older)
 
-    def _settle(self, done: list[str], recent: list[str], older: list[str]) -> None:
+    def _settle(self, done: list[str], window: list[str], older: list[str]) -> None:
+        recent, kept = set(window), set(window) | set(older)
         with self._lock:
-            # A drive that has aged out of the recent set drops to the ghost layer.
-            for transid in [t for t in self._recent if t not in recent]:
-                self._ghost[transid] = {(round(p[0], 4), round(p[1], 4)) for p in self._recent.pop(transid)}
             for store in (self._recent, self._ghost, self._keys):
-                for transid in [t for t in store if t not in recent and t not in older]:
+                for transid in [t for t in store if t not in kept]:
                     del store[transid]
+            self._far &= set(older)
+            middles = [_middle(p[:2] for p in pts) for pts in self._recent.values() if pts]
+            middles += [_middle(cells) for cells in self._ghost.values() if cells]
+            self._home = self.center or home_estimate(middles)
+            trips, local = set(), 0
+            for t in [t for t in done if t in self._recent or t in self._ghost]:
+                match self._place(t, t in recent, local):
+                    case "trip":
+                        trips.add(t)
+                    case "local":
+                        local += 1
+                    case "ghost" if t in self._recent:
+                        self._ghost[t] = _cells(self._recent.pop(t))
+                    case "far":
+                        self._forget(t)
+                        self._far.add(t)
+                    case "refetch":
+                        self._forget(t)
+            self._trips = trips
             self._order = [t for t in done if t in self._recent or t in self._ghost]
+
+    def _place(self, transid: str, in_window: bool, locals_kept: int) -> str:
+        """Where a loaded upload belongs now (the caller holds _lock):
+        - "trip", or "local" for the newest RADAR_UPLOADS local drives: in full;
+        - "ghost": an older local drive, kept as streets;
+        - "far": a trip that has aged out of the window: dropped, and not
+          fetched again (far from home, it would draw no streets);
+        - "refetch": a trip in the window held as streets (home was guessed
+          wrong when it loaded): dropped, so the next refresh fetches it in full."""
+        home = self._home
+        if transid in self._recent:
+            if home and is_trip(self._recent[transid], home):
+                return "trip" if in_window else "far"
+            return "local" if in_window and locals_kept < RADAR_UPLOADS else "ghost"
+        if home and is_trip(self._ghost[transid], home):
+            return "refetch" if in_window else "far"
+        return "ghost"
+
+    def _forget(self, transid: str) -> None:
+        """Drop an upload from every store (the caller holds _lock)."""
+        for store in (self._recent, self._ghost, self._keys):
+            store.pop(transid, None)
 
     def refresh_safely(self) -> None:
         """refresh(), logging instead of raising (WiGLE down or rate limited
@@ -272,6 +447,7 @@ class Radar:
             recent = {t: self._recent[t] for t in order}
             cells = {c for layer in self._ghost.values() for c in layer}
             ghost_drives = len(self._ghost)
+            trip_ids, home, chron = set(self._trips), self._home, list(reversed(self._order))
             # Oldest first, so a network counts as new on the first drive that saw it.
             known: set[int] = set()
             for t in reversed(self._order):
@@ -284,22 +460,35 @@ class Radar:
                 known |= keys
         if not recent:
             return empty_page()
-        points = [p for t in order for p in recent[t]]
-        center = self.center or (statistics.median(p[0] for p in points), statistics.median(p[1] for p in points))
+        center = home or _middle(p[:2] for t in order for p in recent[t])
         drives, columns = [], []
         for t in order:
             summary, cols = drive_columns(recent[t], firsts[t], center)
-            drives.append({"date": drive_date(t), "contacts": len(recent[t]), "new": len(firsts[t]), **summary})
+            drives.append(
+                {"date": drive_date(t), "contacts": len(recent[t]), "new": len(firsts[t]), **summary, "trip": None}
+            )
             columns.append(cols)
+        index = {t: i for i, t in enumerate(order)}
+        spans = {t: (d["start"], d["end"]) for t, d in zip(order, drives, strict=True)}
+        runs = trip_runs(chron, trip_ids, spans)
+        trip_ids = {t for run in runs for t in run}
+        trips = []
+        for run in reversed(runs):  # newest first, like the drives
+            members = [index[t] for t in run]
+            for i in members:
+                drives[i]["trip"] = len(trips)
+            trips.append(trip_summary(members, drives))
         lat0, lon0 = map(math.radians, center)
-        dists = sorted(math.hypot(*_metres(p[0], p[1], lat0, lon0)) for p in points)
+        local = [p for t in order if t not in trip_ids for p in recent[t]] or [p for t in order for p in recent[t]]
+        dists = sorted(math.hypot(*_metres(p[0], p[1], lat0, lon0)) for p in local)
         return {
             "at": round(now),
-            "centered": "home" if self.center else "median",
+            "centered": "home" if self.center else "estimated" if home else "median",
             "view_m": round(dists[int(VIEW_SHARE * (len(dists) - 1))]),
             "kinds": KINDS,
             "drives": drives,
             "points": columns,
+            "trips": trips,
             "ghost": ghost_cells(cells, center),
             "ghost_drives": ghost_drives,
         }

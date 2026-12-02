@@ -102,7 +102,9 @@ spec:
           limits:
             cpu: 250m
             # The drives alone hold ~150Mi; 192Mi was OOM-killed on 2026-10-30.
-            memory: 320Mi
+            # A road trip (~80k networks) took it to ~200Mi of 320Mi, and trip
+            # mode keeps the 12 local drives in full on top of a trip.
+            memory: 512Mi
         livenessProbe:
           httpGet:
             path: /health
