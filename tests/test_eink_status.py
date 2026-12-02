@@ -1,5 +1,5 @@
-"""pi/eink/eink-status.py: the screen's text and when it's redrawn, without a
-panel (loaded by path: the script has a dash in its name)."""
+"""pi/eink/eink-status.py: the screen and when it's redrawn, without a panel
+(loaded by path: the script has a dash in its name)."""
 
 from __future__ import annotations
 
@@ -17,19 +17,23 @@ from tests.conftest import PI
 eink = load_script("eink_status", PI / "eink" / "eink-status.py")
 
 NOON = datetime(2026, 11, 16, 12, 34)
+NAME = "scootypuffsr"
 
 
 DRIVING = eink.Status(
     home=False,
     gps_mode=3,
     satellites=9,
+    seen=14,
     kismet_up=True,
     sources={"usb_bt": "ok", "wlan_mon0": "ok", "wlan_mon1": "ok"},
     recent={"wifi": 247, "bluetooth": 31},
+    totals={"wifi": 12045, "bluetooth": 412},
     battery_percent=78.4,
     charging=False,
     to_send=2,
     clock_synced=True,
+    uptime=5025,
     now=NOON,
 )
 
@@ -39,43 +43,70 @@ def driving(**changes):
 
 
 def test_on_the_road():
-    assert eink.screen_lines(driving()) == ["12:34", "GPS 3D 9 SAT", "NO ERRORS"]
+    assert eink.screen(driving(), NAME) == eink.Screen(
+        name=NAME,
+        face="cool",
+        status="Wardriving ... 247 networks in the last minute.",
+        gps="3D",
+        aps="247 (12045)",
+        clock="12:34",
+        uptime="01:23:45",
+        friend="▌▌▌│ 31 (412)",
+        sats="9 (14)",
+        battery="78%",
+        mode="WARD",
+    )
 
 
 def test_waiting_for_a_fix_without_the_real_time():
-    assert eink.screen_lines(driving(gps_mode=1, satellites=0, clock_synced=False)) == [
-        "12:34?",
-        "GPS NO FIX",
-        "NO ERRORS",
-    ]
+    sc = eink.screen(driving(gps_mode=1, satellites=0, seen=0, clock_synced=False), NAME)
+    assert (sc.gps, sc.clock, sc.sats, sc.face) == ("--", "12:34?", "0 (0)", "look_l")
+    assert sc.status == "Looking for satellites ..."
 
 
-def test_kismet_stopped_is_an_error_only_away_from_home():
-    stopped = {"kismet_up": False, "sources": {}, "recent": None}
-    assert eink.screen_lines(driving(home=True, **stopped))[2:] == ["NO ERRORS"]
-    assert eink.screen_lines(driving(home=False, **stopped))[2:] == ["KISMET DOWN"]
-    assert eink.screen_lines(driving(home=None, **stopped))[2:] == ["KISMET DOWN"]
+def test_at_home_with_kismet_stopped():
+    sc = eink.screen(driving(home=True, kismet_up=False, sources={}, recent=None, totals=None, charging=True), NAME)
+    assert (sc.mode, sc.aps, sc.friend, sc.battery) == ("HOME", "0 (0)", None, "78%+")
+    assert sc.status == "Home! 2 sessions waiting for wigle-sync ..."
 
 
 def test_unknowns():
-    assert eink.screen_lines(eink.Status(now=NOON)) == ["12:34?", "GPS ?", "KISMET DOWN"]
+    sc = eink.screen(eink.Status(now=NOON), NAME)
+    assert (sc.gps, sc.battery, sc.clock, sc.face, sc.mode) == ("--", "--", "12:34?", "sleep", "WARD")
 
 
 @pytest.mark.parametrize(
-    "changes, shown",
+    "changes, said",
     [
-        ({"sources": {}}, ["NO SOURCES"]),
-        ({"battery_percent": 20.0}, ["BATT 20%"]),
-        ({"battery_percent": 20.0, "charging": True}, ["NO ERRORS"]),
-        ({"battery_percent": None, "charging": None}, ["NO ERRORS"]),
+        ({"sources": {}}, "Something's wrong: NO SOURCES ..."),
         (
-            {"battery_percent": 15.0, "sources": {"usb_bt": "ERR", "wlan_mon0": "off", "wlan_mon1": "ERR"}},
-            ["BATT 15% BT ERR", "5G OFF 2G ERR"],
+            {"sources": {"usb_bt": "ERR", "wlan_mon0": "off", "wlan_mon1": "ok"}},
+            "Something's wrong: BT ERR, 5G OFF ...",
         ),
+        ({"battery_percent": 20.0}, "Battery at 20% ... plug me in!"),
+        (
+            {"battery_percent": 15.0, "sources": {"usb_bt": "ok", "wlan_mon0": "ERR", "wlan_mon1": "ok"}},
+            "Battery at 15% ... plug me in! Also 5G ERR.",
+        ),
+        (
+            {"home": False, "kismet_up": False, "sources": {}},
+            "Kismet is down and we're not home. I'm not logging anything ...",
+        ),
+        ({"home": True, "kismet_up": False, "sources": {}, "to_send": 0}, "ZzzzZZzzzzZzzz"),
+        ({"home": True, "kismet_up": False, "sources": {}, "to_send": 1}, "Home! 1 session waiting for wigle-sync ..."),
+        ({"gps_mode": 1, "satellites": 0, "seen": 4}, "I can see 4 satellites. Waiting for a fix ..."),
+        ({"gps_mode": 2, "satellites": 1}, "2D fix on 1 satellite. Almost there ..."),
+        ({"gps_mode": 0}, "Where's my GPS?! gpsd isn't answering ..."),
+        ({"recent": {"wifi": 450, "bluetooth": 0}}, "So many networks! 450 in the last minute!"),
     ],
 )
-def test_errors_wrap_onto_a_second_line(changes, shown):
-    assert eink.screen_lines(driving(**changes))[2:] == shown
+def test_the_voice_says_what_the_face_means_and_whats_wrong(changes, said):
+    assert eink.screen(driving(**changes), NAME).status == said
+
+
+def test_the_first_screen_says_hi():
+    sc = eink.screen(driving(), NAME, face="awake")
+    assert (sc.face, sc.status) == ("awake", "Hi, I'm scootypuffsr! Starting ...")
 
 
 @pytest.mark.parametrize(
@@ -93,23 +124,37 @@ def test_source_errors_name_wifi_radios_by_band(sources, shown):
     assert eink.source_errors(sources) == shown
 
 
-@pytest.mark.parametrize(
-    "words, lines",
-    [
-        ([], []),
-        (["KISMET DOWN"], ["KISMET DOWN"]),
-        (["BATT 15%", "BT ERR", "5G OFF"], ["BATT 15% BT ERR", "5G OFF"]),
-    ],
-)
-def test_wrapped(words, lines):
-    assert eink.wrapped(words) == lines
+def test_kismet_stopped_is_an_error_only_away_from_home():
+    stopped = {"kismet_up": False, "sources": {}, "recent": None}
+    assert eink.errors(driving(home=True, **stopped)) == []
+    assert eink.errors(driving(home=False, **stopped)) == ["KISMET DOWN"]
+    assert eink.errors(driving(home=None, **stopped)) == ["KISMET DOWN"]
 
 
-@pytest.mark.parametrize(
-    "mode, sats, text", [(3, 9, "GPS 3D 9 SAT"), (2, 4, "GPS 2D 4 SAT"), (1, 0, "GPS NO FIX"), (0, 0, "GPS ?")]
-)
-def test_gps_text(mode, sats, text):
-    assert eink.gps_text(mode, sats) == text
+@pytest.mark.parametrize("near, shown", [(0, "││││"), (1, "▌│││"), (12, "▌▌││"), (31, "▌▌▌│"), (60, "▌▌▌▌")])
+def test_the_friends_bars(near, shown):
+    assert eink.bars(near) == shown
+
+
+@pytest.mark.parametrize("secs, shown", [(0, "00:00:00"), (5025, "01:23:45"), (90061, "25:01:01")])
+def test_uptime_as_pwnagotchi_shows_it(secs, shown):
+    assert eink.hhmmss(secs) == shown
+
+
+def test_uptime_from_proc(tmp_path):
+    (tmp_path / "uptime").write_text("5025.43 18000.00\n")
+    assert eink.uptime(tmp_path / "uptime") == 5025.43
+    assert eink.uptime(tmp_path / "missing") == 0.0
+
+
+def test_status_wraps_as_pwnagotchi_does():
+    assert eink.status_text("Home! 2 sessions waiting for wigle-sync ...") == (
+        "Home! 2 sessions\nwaiting for\nwigle-sync ..."
+    )
+    long = eink.status_text("word " * 40)
+    assert long.count("\n") == eink.STATUS_LINES - 1
+    assert long.endswith("...")
+    assert all(len(line) <= eink.STATUS_CHARS for line in long.splitlines())
 
 
 def test_source_state_and_label():
@@ -165,10 +210,14 @@ def test_count_recent():
     assert eink.count_recent(devices) == {"wifi": 1, "bluetooth": 2}
 
 
-def test_off_screens():
-    assert eink.off_lines("battery 9%", True, NOON, True) == ["OFF", "BATTERY 9%", "11-16 12:34"]
-    assert eink.off_lines(None, True, NOON, False) == ["OFF", "SHUT DOWN", "11-16 12:34?"]
-    assert eink.off_lines(None, False, NOON, True)[:2] == ["STOP", "DISPLAY STOPPED"]
+def test_count_totals():
+    phys = [
+        {"kismet.phy.phy_name": "IEEE802.11", "kismet.phy.device_count": 12045},
+        {"kismet.phy.phy_name": "Bluetooth", "kismet.phy.device_count": 400},
+        {"kismet.phy.phy_name": "BTLE", "kismet.phy.device_count": 12},
+        {"kismet.phy.phy_name": "RTL433", "kismet.phy.device_count": 3},
+    ]
+    assert eink.count_totals(phys) == {"wifi": 12045, "bluetooth": 412}
 
 
 def test_battery_state_file(tmp_path):
@@ -179,6 +228,62 @@ def test_battery_state_file(tmp_path):
     assert eink.battery(state, 1000.0 + eink.BATTERY_STALE + 1) == (None, None)
     state.write_text("{not json")
     assert eink.battery(state, 1000.0) == (None, None)
+
+
+# The last screen, left while the Pi is off: the last readings, and why.
+
+
+@pytest.mark.parametrize(
+    ("reason", "stopping", "crashed", "face", "said"),
+    [
+        (None, True, False, "sleep", "Good night. Off 11-16 12:34."),
+        ("battery 9%", True, False, "demotivated", "Battery 9%. Good night. Off 11-16 12:34."),
+        (None, False, False, "sleep", "Display stopped 11-16 12:34. The Pi may still be on."),
+        (None, True, True, "broken", "Oops, something went wrong ... display stopped 11-16 12:34."),
+        ("battery 9%", True, True, "broken", "Oops, something went wrong ... display stopped 11-16 12:34."),
+    ],
+)
+def test_the_last_screen_says_why(reason, stopping, crashed, face, said):
+    last = eink.screen(driving(), NAME)
+    sc = eink.off_screen(last, NAME, reason=reason, stopping=stopping, crashed=crashed, now=NOON, synced=True)
+    assert (sc.face, sc.status, sc.mode) == (face, said, "OFF")
+    assert (sc.aps, sc.sats) == (last.aps, last.sats)  # the last readings stay
+
+
+def test_the_last_screen_without_a_first_one():
+    sc = eink.off_screen(None, NAME, reason=None, stopping=True, crashed=False, now=NOON, synced=False)
+    assert (sc.name, sc.face, sc.mode, sc.clock) == (NAME, "sleep", "OFF", "12:34?")
+
+
+class FakeLog:
+    def __init__(self):
+        self.errors = []
+
+    def exception(self, event, **kw):
+        self.errors.append(event)
+
+
+def test_a_collect_error_shows_debug_and_keeps_the_last_readings():
+    def broken():
+        raise KeyError("kismet.device.base.phyname")
+
+    log = FakeLog()
+    last = eink.screen(driving(), NAME)
+    sc = eink.status_screen(broken, NAME, last, log)
+    assert sc.face == "debug"
+    assert "KeyError" in sc.status
+    assert sc.aps == last.aps
+    assert log.errors == ["collect failed"]
+    assert eink.status_screen(broken, NAME, None, log).name == NAME
+
+
+def test_a_good_poll_shows_the_status_and_its_mood():
+    assert eink.status_screen(driving, NAME, None, FakeLog()) == eink.screen(driving(), NAME)
+
+
+def test_the_first_poll_wakes_up():
+    sc = eink.status_screen(driving, NAME, None, FakeLog(), "awake")
+    assert (sc.face, sc.status) == ("awake", "Hi, I'm scootypuffsr! Starting ...")
 
 
 @pytest.fixture
@@ -221,6 +326,12 @@ def test_full_after_full_interval(shown):
     assert shown.decide(["b"], 1800) == "full"
 
 
+def test_equal_screens_are_left_alone(policy):
+    policy.done(eink.screen(driving(), NAME), "full", 0)
+    assert policy.decide(eink.screen(driving(), NAME), 100) is None
+    assert policy.decide(eink.screen(driving(uptime=5100), NAME), 100) == "partial"
+
+
 def test_config(tmp_path):
     conf = tmp_path / "handheld.yaml"
     conf.write_text("display:\n  model: epd2in13_V3\n  min_interval: 60\n")
@@ -239,7 +350,7 @@ def test_config_rejects_an_unknown_panel(tmp_path):
 
 
 def test_example_config_loads():
-    example = Path(__file__).resolve().parent.parent / "pi" / "handheld.example.yaml"
+    example = PI / "handheld.example.yaml"
     assert eink.load_config(example)["model"] == "epd2in13_V4"
 
 
@@ -252,101 +363,32 @@ def test_credentials(tmp_path):
 
 @pytest.fixture
 def fonts():
-    """VT323 at BIG and TEXT, or a skip where Pillow or Terminus (the
-    face's label) isn't installed."""
-    image_font = pytest.importorskip("PIL.ImageFont")
-    if not Path(eink.LABEL_FONT).exists():
-        pytest.skip("no Terminus font (fonts-terminus-otb)")
-    return image_font.truetype(eink.FONT, eink.BIG), image_font.truetype(eink.FONT, eink.TEXT)
+    """A skip where Pillow or DejaVu Sans Mono isn't installed."""
+    pytest.importorskip("PIL.ImageFont")
+    if not Path(eink.FONT_DIR, "DejaVuSansMono.ttf").exists():
+        pytest.skip("no DejaVu Sans Mono (fonts-dejavu-core)")
 
 
 def test_draw_fits_the_panel(fonts):
-    image = eink.draw(eink.screen_lines(driving()), face="cool")
+    image = eink.draw(eink.screen(driving(), NAME))
     assert image.size == (eink.WIDTH, eink.HEIGHT)
     assert image.mode == "1"
 
 
-def assert_clear_of_the_face(lines, fonts):
-    """Every line, drawn bold, ends left of the face's panel; the first, at
-    BIG, inside its black bar."""
-    big, text = fonts
-    left = eink.BORDER + 1 + 3
-    divider = eink.WIDTH - 2 - eink.BORDER - eink.FACE_COLUMN
-    assert left + 2 + eink.bold_width(lines[0], big) < divider - 4, lines[0]
-    for line in lines[1:]:
-        assert left + eink.bold_width(line, text) < divider, line
+def test_the_top_bar_slots_dont_overlap(fonts):
+    """Each top-bar slot, at its widest, ends before the next one starts."""
+    widest = eink.screen(
+        driving(recent={"wifi": 999, "bluetooth": 99}, totals={"wifi": 99999, "bluetooth": 9999}), NAME
+    )
+    bold, medium = eink.font(eink.BOLD, bold=True), eink.font(eink.MEDIUM)
 
+    def end(slot, label, value):
+        x = eink.LAYOUT[slot][0]
+        return x + eink.LABEL_SPACING + 5 * len(label) + medium.getlength(value)
 
-@pytest.mark.parametrize(
-    "status",
-    [
-        driving(satellites=12, clock_synced=False),
-        driving(
-            battery_percent=5.0,
-            sources={"usb_bt": "ERR", "wlan_mon0": "ERR", "wlan_mon1": "ERR"},
-            clock_synced=False,
-        ),
-        driving(home=False, kismet_up=False, sources={}, battery_percent=5.0),
-    ],
-)
-def test_text_clears_the_face(fonts, status):
-    assert_clear_of_the_face(eink.screen_lines(status), fonts)
-
-
-# Every screen has the mascot (the user, 2026-11-17), errors included.
-
-
-class FakeLog:
-    def __init__(self):
-        self.errors = []
-
-    def exception(self, event, **kw):
-        self.errors.append(event)
-
-
-def test_a_collect_error_shows_an_error_screen_with_the_mascot():
-    def broken():
-        raise KeyError("kismet.device.base.phyname")
-
-    log = FakeLog()
-    lines, face = eink.status_screen(broken, log)
-    assert lines[:2] == ["ERROR", "KeyError"]
-    assert face == "debug"
-    assert log.errors == ["collect failed"]
-
-
-def test_a_good_poll_shows_the_status_and_its_mood():
-    lines, face = eink.status_screen(driving, FakeLog())
-    assert lines == eink.screen_lines(driving())
-    assert face == eink.emotion(driving())
-
-
-@pytest.mark.parametrize(
-    ("reason", "crashed", "face"),
-    [
-        (None, False, "sleep"),
-        ("battery 9%", False, "demotivated"),
-        (None, True, "broken"),
-        ("battery 9%", True, "broken"),
-    ],
-)
-def test_the_last_screen_keeps_a_mascot_that_fits_why(reason, crashed, face):
-    assert eink.off_mood(reason, crashed) == face
-
-
-def test_draw_needs_a_face():
-    with pytest.raises(TypeError):
-        eink.draw(["OFF"])  # pylint: disable=no-value-for-parameter
-
-
-@pytest.mark.parametrize(
-    "lines",
-    [
-        eink.error_lines(KeyError("x"), NOON, False),
-        eink.error_lines(ConnectionResetError(), NOON, True),
-        eink.off_lines("battery 9%", True, NOON, False),
-        eink.off_lines(None, False, NOON, False),
-    ],
-)
-def test_error_and_last_screens_clear_the_face(fonts, lines):
-    assert_clear_of_the_face(lines, fonts)
+    assert end("gps", "GPS", "3D") < eink.LAYOUT["aps"][0]
+    assert end("aps", "APS", widest.aps) < eink.LAYOUT["clock"][0]
+    assert eink.LAYOUT["clock"][0] + bold.getlength("23:59?") < eink.LAYOUT["uptime"][0]
+    assert end("uptime", "UP", "99:59:59") <= eink.WIDTH
+    assert end("sats", "SAT ", "12 (24)") < eink.LAYOUT["battery"][0]
+    assert end("battery", "BAT", "100%+") < eink.LAYOUT["mode"][0]

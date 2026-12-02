@@ -255,20 +255,25 @@ it). On brick69's Pi 3B+ the profile is `default` and nothing below runs.
   be a USB host (a pwnagotchi image sets it up as a USB gadget for its
   tether; a fresh Raspberry Pi OS doesn't). With the hub there, there's no
   USB tether: reach the Pi over the home Wi-Fi as usual.
-- **`EINK=1`**: `eink-status.service` (`pi/eink/`) shows three things (the
-  user, 2026-11-20): the time, larger; the GPS fix, the one thing to wait
-  for; and anything wrong with what wardriving needs (Kismet down away from
-  home, a capture source in error or off, a low battery), else `NO ERRORS`.
-  In VT323, brick9000's board and games-menu font, with a chip in each
-  corner and pwnagotchi's stock text face summing it up, one face per
-  meaning (the wait for a fix, broken, sad, demotivated, sleep, upload...;
-  `pi/eink/eink_art.py`).
-  It asks the
-  same places pi-metrics does (Kismet's REST API, gpsd, `on-home-wifi`) and redraws only when the text changes: a partial
-  refresh at most every 30 s, a full one after 30 partial ones or 30
-  minutes, so the panel neither wears nor ghosts. Its last screen, left on
-  the panel while the Pi is off, says why it stopped. Waveshare's Python
-  driver is fetched by `setup-eink.sh` at a pinned commit, checked by
+- **`EINK=1`**: `eink-status.service` (`pi/eink/`) draws pwnagotchi's
+  screen (the user, 2026-12-01): its waveshare2 layout, fonts (DejaVu Sans
+  Mono), stock faces and voice, each slot given a wardriving meaning. Top
+  bar: `GPS` (gpsd's fix, in pwnagotchi's `CH`), `APS` (Wi-Fi devices heard
+  in the last minute, and all this Kismet run), the clock, and `UP` (uptime).
+  The hostname with pwnagotchi's `>`, the face, and the status beside it
+  saying what the face means and anything wrong with what wardriving needs
+  (Kismet down away from home, a capture source in error or off, a low
+  battery). The friend row is Bluetooth, with pwnagotchi's signal bars. Bottom
+  bar: `SAT` (satellites in the fix, and seen, in `PWND`'s place), `BAT`
+  (the PiSugar, `+` charging), and the mode, `WARD` or `HOME`. One face per
+  meaning (the wait for a fix reads left to right; broken, sad, demotivated,
+  sleep, upload...; `pi/eink/eink-status.py`, `emotion()`). It asks the
+  same places pi-metrics does (Kismet's REST API, gpsd, `on-home-wifi`) and
+  redraws only when the screen changes: a partial refresh at most every
+  30 s, a full one after 30 partial ones or 30 minutes, so the panel neither
+  wears nor ghosts. Its last screen, left on the panel while the Pi is off,
+  keeps the last readings and says why it stopped (mode `OFF`). Waveshare's
+  Python driver is fetched by `setup-eink.sh` at a pinned commit, checked by
   SHA-256.
 - **`PISUGAR=1`** (`pi/pisugar/`): PiSugar's own `pisugar-server` (pinned
   release, checked by SHA-256) owns the board's I2C chips and listens on its
