@@ -216,6 +216,10 @@ const replay = (() => {
   const inset = document.getElementById("inset"), ig = inset.getContext("2d");
   const followBtn = document.getElementById("follow"), speed = document.getElementById("speed");
   const isTrip = () => item && item.kind === "trip";
+  // The speed a trip replaced (it opens at 600x), restored for the next drive
+  // unless the speed has been picked by hand since.
+  let speedBefore = null;
+  speed.addEventListener("change", () => { speedBefore = null; });
 
   // A drive is framed on itself (most of it: a stray far fix doesn't count).
   function bounds(c) {
@@ -405,9 +409,10 @@ const replay = (() => {
       const xs = tk.X.concat(data.centered !== "median" ? [0] : []), ys = tk.Y.concat(data.centered !== "median" ? [0] : []);
       tk.box = { x0: d3.min(xs), x1: d3.max(xs), y0: d3.min(ys), y1: d3.max(ys) };
       duration = Math.max(60, trip.duration);
-      if (+speed.value < 600) speed.value = "600";
+      if (+speed.value < 600) { speedBefore = speedBefore || speed.value; speed.value = "600"; }
     } else {
       item = { kind: "drive", d: data.drives[+i] }; cols = data.points[+i]; tk = null;
+      if (speedBefore) { speed.value = speedBefore; speedBefore = null; }
       duration = Math.max(60, d3.max(cols.t) || 60);
     }
     cursor = 0; painted = 0; tl.head = null;

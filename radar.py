@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import itertools
 import html
 import json
 import math
@@ -71,6 +72,9 @@ HOME_CELL_DEG = 0.05
 FETCHES_PER_REFRESH = int(os.environ.get("RADAR_FETCHES_PER_REFRESH", "5"))
 # The page's first view holds this share of the contacts.
 VIEW_SHARE = 0.95
+# How far an upload reaches is this share of its positions' distances, so a
+# stray far fix doesn't make a trip.
+REACH_SHARE = 0.98
 # The ghost layer is quantised to cells this wide.
 GHOST_CELL_M = 25
 # A gap this long in a drive's timestamps is a clock step, not a stop: brick69
@@ -182,16 +186,17 @@ def _cells(points) -> set[tuple[float, float]]:
 
 
 def _middle(positions) -> tuple[float, float]:
-    positions = list(positions)
-    return statistics.median(p[0] for p in positions), statistics.median(p[1] for p in positions)
+    """The median latitude and longitude of (lat, lon) pairs."""
+    lats, lons = zip(*positions, strict=True)
+    return statistics.median(lats), statistics.median(lons)
 
 
 def reach_m(positions, center: tuple[float, float]) -> float:
-    """How far an upload reaches from the centre: the 98th percentile of its
-    positions' distances, in metres (one bad fix doesn't make a trip)."""
+    """How far an upload reaches from the centre, in metres: the REACH_SHARE
+    percentile of its positions' distances."""
     lat0, lon0 = map(math.radians, center)
     dists = sorted(math.hypot(*_metres(p[0], p[1], lat0, lon0)) for p in positions)
-    return dists[int(0.98 * (len(dists) - 1))] if dists else 0.0
+    return dists[int(REACH_SHARE * (len(dists) - 1))] if dists else 0.0
 
 
 def is_trip(positions, center: tuple[float, float]) -> bool:
@@ -239,18 +244,19 @@ def trip_runs(chron: list[str], trips: set[str], spans: dict[str, tuple[int, int
     oldest first). A local upload in between ends a trip (home again),
     unless it carries on from the trip with no stop, like the last miles
     home: then it's part of it. `spans` has (start, end) of the uploads
-    held in full; ghosts never join."""
+    held in full; ghosts never join. Each pass extends from uploads it has
+    just joined, so a chain of them (setting off, or arriving) joins whole."""
 
     def joined(a: str, b: str) -> bool:
         return a in spans and b in spans and abs(spans[b][0] - spans[a][1]) <= STOP_S
 
     member = set(trips)
-    for i in range(len(chron) - 1):
-        if chron[i] in member and chron[i + 1] not in member and joined(chron[i], chron[i + 1]):
-            member.add(chron[i + 1])
-    for i in range(len(chron) - 1, 0, -1):
-        if chron[i] in member and chron[i - 1] not in member and joined(chron[i - 1], chron[i]):
-            member.add(chron[i - 1])
+    for a, b in itertools.pairwise(chron):  # onwards from a trip
+        if a in member and b not in member and joined(a, b):
+            member.add(b)
+    for b, a in itertools.pairwise(reversed(chron)):  # back from a trip
+        if b in member and a not in member and joined(a, b):
+            member.add(a)
     runs, run = [], []
     for t in chron:
         if t in member:
@@ -258,7 +264,26 @@ def trip_runs(chron: list[str], trips: set[str], spans: dict[str, tuple[int, int
         elif run:
             runs.append(run)
             run = []
-    return [*runs, run] if run else runs
+    if run:
+        runs.append(run)
+    return runs
+
+
+def trip_summary(members: list[int], drives: list[dict[str, Any]]) -> dict[str, Any]:
+    """A trip's entry on the page, from its drives' indices, oldest first."""
+    legs = [drives[i] for i in members]
+    offsets, stops, duration = trip_timeline([(d["start"], d["end"]) for d in legs])
+    return {
+        "drives": members,
+        "offsets": offsets,
+        "stops": stops,
+        "duration": duration,
+        "start": legs[0]["start"],
+        "end": legs[-1]["end"],
+        "contacts": sum(d["contacts"] for d in legs),
+        "new": sum(d["new"] for d in legs),
+        "kinds": {k: sum(d["kinds"][k] for d in legs) for k in KINDS},
+    }
 
 
 def empty_page() -> dict[str, Any]:
@@ -348,35 +373,43 @@ class Radar:
             middles += [_middle(cells) for cells in self._ghost.values() if cells]
             self._home = self.center or home_estimate(middles)
             trips, local = set(), 0
-            for t in done:
-                if t in self._recent:
-                    if self._home and is_trip(self._recent[t], self._home):
-                        if t in recent:
-                            trips.add(t)
-                        else:
-                            self._drop_far(t)
-                        continue
-                    if t in recent and local < RADAR_UPLOADS:
+            for t in [t for t in done if t in self._recent or t in self._ghost]:
+                match self._place(t, t in recent, local):
+                    case "trip":
+                        trips.add(t)
+                    case "local":
                         local += 1
-                        continue
-                    # A local drive past the newest RADAR_UPLOADS drops to the ghost layer.
-                    self._ghost[t] = _cells(self._recent.pop(t))
-                elif t in self._ghost and self._home and is_trip(self._ghost[t], self._home):
-                    if t in recent:
-                        # Held as streets (a guess of home that has since moved):
-                        # forget it, so the next refresh fetches it in full.
-                        del self._ghost[t]
-                        self._keys.pop(t, None)
-                    else:
-                        self._drop_far(t)
+                    case "ghost" if t in self._recent:
+                        self._ghost[t] = _cells(self._recent.pop(t))
+                    case "far":
+                        self._forget(t)
+                        self._far.add(t)
+                    case "refetch":
+                        self._forget(t)
             self._trips = trips
             self._order = [t for t in done if t in self._recent or t in self._ghost]
 
-    def _drop_far(self, transid: str) -> None:
-        """Forget a trip that has aged out of the window, and don't fetch it again."""
+    def _place(self, transid: str, in_window: bool, locals_kept: int) -> str:
+        """Where a loaded upload belongs now (the caller holds _lock):
+        - "trip", or "local" for the newest RADAR_UPLOADS local drives: in full;
+        - "ghost": an older local drive, kept as streets;
+        - "far": a trip that has aged out of the window: dropped, and not
+          fetched again (far from home, it would draw no streets);
+        - "refetch": a trip in the window held as streets (home was guessed
+          wrong when it loaded): dropped, so the next refresh fetches it in full."""
+        home = self._home
+        if transid in self._recent:
+            if home and is_trip(self._recent[transid], home):
+                return "trip" if in_window else "far"
+            return "local" if in_window and locals_kept < RADAR_UPLOADS else "ghost"
+        if home and is_trip(self._ghost[transid], home):
+            return "refetch" if in_window else "far"
+        return "ghost"
+
+    def _forget(self, transid: str) -> None:
+        """Drop an upload from every store (the caller holds _lock)."""
         for store in (self._recent, self._ghost, self._keys):
             store.pop(transid, None)
-        self._far.add(transid)
 
     def refresh_safely(self) -> None:
         """refresh(), logging instead of raising (WiGLE down or rate limited
@@ -431,32 +464,20 @@ class Radar:
         drives, columns = [], []
         for t in order:
             summary, cols = drive_columns(recent[t], firsts[t], center)
-            drives.append({"date": drive_date(t), "contacts": len(recent[t]), "new": len(firsts[t]), **summary})
+            drives.append(
+                {"date": drive_date(t), "contacts": len(recent[t]), "new": len(firsts[t]), **summary, "trip": None}
+            )
             columns.append(cols)
         index = {t: i for i, t in enumerate(order)}
-        runs = trip_runs(chron, trip_ids, {t: (drives[i]["start"], drives[i]["end"]) for t, i in index.items()})
+        spans = {t: (d["start"], d["end"]) for t, d in zip(order, drives, strict=True)}
+        runs = trip_runs(chron, trip_ids, spans)
         trip_ids = {t for run in runs for t in run}
         trips = []
         for run in reversed(runs):  # newest first, like the drives
-            idx = [index[t] for t in run if t in index]
-            offsets, stops, duration = trip_timeline([(drives[i]["start"], drives[i]["end"]) for i in idx])
-            for i in idx:
+            members = [index[t] for t in run]
+            for i in members:
                 drives[i]["trip"] = len(trips)
-            trips.append(
-                {
-                    "drives": idx,
-                    "offsets": offsets,
-                    "stops": stops,
-                    "duration": duration,
-                    "start": drives[idx[0]]["start"],
-                    "end": drives[idx[-1]]["end"],
-                    "contacts": sum(drives[i]["contacts"] for i in idx),
-                    "new": sum(drives[i]["new"] for i in idx),
-                    "kinds": {k: sum(drives[i]["kinds"][k] for i in idx) for k in KINDS},
-                }
-            )
-        for d in drives:
-            d.setdefault("trip", None)
+            trips.append(trip_summary(members, drives))
         lat0, lon0 = map(math.radians, center)
         local = [p for t in order if t not in trip_ids for p in recent[t]] or [p for t in order for p in recent[t]]
         dists = sorted(math.hypot(*_metres(p[0], p[1], lat0, lon0)) for p in local)
