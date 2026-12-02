@@ -415,6 +415,14 @@ scrubbable timeline, a choice of speeds, and Wi-Fi, BLE and Bluetooth filters
 that apply to the map, the counts and the timeline. Each drive is framed on
 itself.
 
+**The journal** beside the map lists the Wi-Fi names heard up to the cursor,
+one row per name with a tally of the networks heard under it (`xfinitywifi
+×58`), the most recently heard first; a row flashes when its count goes up,
+and scrubbing back rebuilds the tallies. A name no older drive on the page
+heard is marked new. A filter box narrows the list, and a toggle hides hidden
+networks and default router names (a guess from common ISP and vendor
+patterns). It's Wi-Fi only: BLE and Bluetooth names are mostly device models.
+
 **Trips** are listed apart from drives. A road trip goes far from the older
 drives' streets, so it plays differently:
 
@@ -458,9 +466,13 @@ KML is fetched once and kept.
   `RADAR_FETCHES_PER_REFRESH` (5) per 30-minute refresh, to go easy on WiGLE,
   so after a pod restarts they come back over a few hours.
 
-Network names never leave `radar.parse_kml`. Network IDs are only used, as an
-in-memory hash, to tell a first sighting from a repeat; they never reach the
-page. Positions reach it as metres from the centre, home:
+Wi-Fi names reach the page, for the journal: it's internal (`*.brick`
+resolves to a LAN address). Each name is sent once, in the page's `names`
+table, and each point carries its index (`s`, -1 for none), which adds about
+240 KB gzipped for 22 uploads including a road trip. Names never go in git:
+the tests use made-up ones. BLE and Bluetooth names never leave
+`radar.parse_kml`. Network IDs are only used, as an in-memory hash, to tell a
+first sighting from a repeat; they never reach the page. Positions reach it as metres from the centre, home:
 `RADAR_CENTER` (`lat,lon`), an optional key in the `wigle-sync-secrets` Secret,
 so home's coordinates never sit in git, or without it an estimate from where
 the uploads' middles cluster (local drives gather round home, a trip's uploads
