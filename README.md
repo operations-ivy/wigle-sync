@@ -405,7 +405,23 @@ The console's second page (`radar.py`, `templates/replay.html`; also at
 (`static/`, served from here, so the page loads nothing from the internet).
 Pick a drive and watch networks appear where and when they were found, with a
 scrubbable timeline, a choice of speeds, and Wi-Fi, BLE and Bluetooth filters
-that apply to the map, the counts and the timeline.
+that apply to the map, the counts and the timeline. Each drive is framed on
+itself.
+
+**Trips** are listed apart from drives. A road trip goes far from the older
+drives' streets, so it plays differently:
+
+- The view follows the car at street level (zooming keeps the car in the
+  middle; dragging stops following, the Following button resumes). The car
+  rides its own road: the middle of the networks heard every 15 s.
+- An inset shows the whole trip, home, the part driven and what the big view
+  shows; clicking it jumps there.
+- The timeline is the trip unrolled: distance along the road, networks per
+  stretch stacked by type, with each stop marked. Towns are the peaks, and
+  BLE out on the highway is mostly other cars, so the readout counts the BLE
+  heard in the last km.
+- Speeds go to 1200x (a trip opens at 600x), and a stop between uploads of
+  more than 30 minutes plays as a one-minute pause ("Stopped, 2 d 14 h").
 
 The console's **Almanac** panel (`static/almanac.js`) reads the same data: each
 drive's haul of new and repeat networks, discovery so far, sightings by weekday
@@ -418,10 +434,17 @@ networks it located (`/file/kml/<transid>`; it answers 406 to
 `Accept: application/json`). An upload never changes once processed, so each
 KML is fetched once and kept.
 
-- **Drives**: the newest `RADAR_UPLOADS` (12) uploads.
+- **Drives**: the newest `RADAR_UPLOADS` (12) local uploads.
+- **Trips**: an upload that mostly lies more than `RADAR_TRIP_KM` (50) from
+  home is a trip. Those among the newest `RADAR_UPLOADS` + `RADAR_TRIP_UPLOADS`
+  (12 + 16) uploads are kept in full as well, so a road trip (brick69 splits
+  one into many uploads) doesn't push the local drives out. Each run of them
+  is one trip, ending at the next local upload, unless that carries straight
+  on from the trip (the last miles home), which then joins it. Older trips are
+  dropped, not kept as streets: far from home, they'd draw nothing.
 - **New to you**: a network not seen on any earlier drive held here. WiGLE's
   KMLs don't say what was new to WiGLE itself, so this is about your own drives.
-- **Older streets**: up to `GHOST_UPLOADS` (60) older uploads, kept only as
+- **Older streets**: up to `GHOST_UPLOADS` (60) older local uploads, kept only as
   positions rounded to about 11 m and drawn very faintly under the replay.
   Networks line the roads they were found on, so the old drives trace
   the street grid without a map. They're fetched at most
@@ -430,10 +453,12 @@ KML is fetched once and kept.
 
 Network names never leave `radar.parse_kml`. Network IDs are only used, as an
 in-memory hash, to tell a first sighting from a repeat; they never reach the
-page. Positions reach it as metres from the centre,
-which is the median of the recent contacts (drives start and end at home), or
+page. Positions reach it as metres from the centre, home:
 `RADAR_CENTER` (`lat,lon`), an optional key in the `wigle-sync-secrets` Secret,
-so home's coordinates never sit in git. `/api/atlas` is built once per refresh
+so home's coordinates never sit in git, or without it an estimate from where
+the uploads' middles cluster (local drives gather round home, a trip's uploads
+spread out). Setting it makes telling trips from drives sure from the first
+refresh after a restart. `/api/atlas` is built once per refresh
 and kept gzipped, so a request costs no memory.
 
 The console's readiness probe is `/ready`, which answers 503 until the

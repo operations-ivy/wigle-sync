@@ -41,7 +41,12 @@
   .stage canvas:active { cursor: grabbing; }
   .readout { position: absolute; top: 12px; left: 16px; pointer-events: none; text-shadow: 0 0 6px #000, 0 0 2px #000; }
   .readout b { display: block; font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
-  .readout span { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+  .readout span, .readout em { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+  .readout em { display: block; font-style: normal; }
+  .stage canvas.inset { inset: auto; left: 16px; bottom: 12px; width: 168px; height: 168px; cursor: pointer;
+                        background: rgba(17, 19, 24, .85); border: 1px solid var(--line); border-radius: 6px; }
+  .stage canvas.inset[hidden] { display: none; }
+  button.ctl[aria-pressed="true"] { border-color: var(--ink-2); }
   .scale { position: absolute; bottom: 12px; right: 16px; color: var(--ink-2); font-size: 12px; text-align: center;
            pointer-events: none; }
   .scale div { border: solid var(--ink-2); border-width: 0 1px 1px; height: 5px; margin-top: 2px; }
@@ -50,7 +55,8 @@
   svg text { fill: var(--ink-2); font-size: 11px; }
   .axis path, .axis line { stroke: var(--line); }
   #msg { padding: 40px 16px; color: var(--ink-2); text-align: center; }
-  @media (max-width: 600px) { #sub { margin-left: 0; width: 100%; order: 3; } .readout b { font-size: 20px; } }
+  @media (max-width: 600px) { #sub { margin-left: 0; width: 100%; order: 3; } .readout b { font-size: 20px; }
+                               .stage canvas.inset { width: 112px; height: 112px; } }
 </style>
 </head>
 <body>
@@ -68,12 +74,15 @@
       <label>Speed <select id="speed">
         <option value="30">30×</option><option value="60" selected>60×</option>
         <option value="120">120×</option><option value="300">300×</option>
+        <option value="600">600×</option><option value="1200">1200×</option>
       </select></label>
+      <button class="ctl" id="follow" aria-pressed="true" hidden>Following</button>
       <span id="kinds" role="group" aria-label="Network types to show"></span>
     </div>
     <div class="stage" id="replay-stage">
       <canvas aria-label="Networks appearing along the drive, over the street grid of older drives"></canvas>
-      <div class="readout"><b id="r-clock"></b><span id="r-count"></span></div>
+      <div class="readout"><b id="r-clock"></b><span id="r-count"></span><em id="r-trip"></em></div>
+      <canvas class="inset" id="inset" hidden aria-label="The whole trip; click to jump there"></canvas>
       <div class="scale"></div>
     </div>
     <div id="timeline"></div>
@@ -89,33 +98,56 @@ const rgba = (hex, a) => `rgba(${[1, 3, 5].map(i => parseInt(hex.slice(i, i + 2)
 const INK = css("--ink"), INK_2 = css("--ink-2"), INK_3 = css("--ink-3"), SURFACE = css("--surface");
 const KIND_COLOUR = [css("--wifi"), css("--ble"), css("--bt")];
 const KIND_LABEL = ["Wi-Fi", "BLE", "Bluetooth"];
+const BLE = 1;
 const num = d3.format(",");
 const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches;
 let data = null, ghost = [];
 
 function km(m) { return m >= 1000 ? `${+(m / 1000).toFixed(1)} km` : `${Math.round(m)} m`; }
 const when = d3.timeFormat("%b %-d, %-I:%M %p"), clock = d3.timeFormat("%-I:%M:%S %p");
+const dayClock = d3.timeFormat("%a %b %-d, %-I:%M:%S %p"), day = d3.timeFormat("%b %-d");
 function driveName(d) { return d.start ? when(new Date(d.start * 1000)) : d.date; }
+function tripName(t) {
+  const a = day(new Date(t.start * 1000)), b = day(new Date(t.end * 1000));
+  const stops = t.stops.length ? ` · ${t.stops.length} stop${t.stops.length > 1 ? "s" : ""}` : "";
+  return `Trip ${a === b ? a : `${a} – ${b}`}${stops}`;
+}
+function span(sec) {
+  const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.round(sec % 3600 / 60);
+  return d ? `${d} d ${h} h` : h ? `${h} h ${m} min` : `${m} min`;
+}
 
-// A canvas that fills its stage, pans and zooms, and maps metres to pixels ----
+// A canvas that fills its stage, pans and zooms, and maps metres to pixels.
+// (cx, cy) is the point in the middle; when following, it's the car, and
+// zooming keeps the car there instead of panning.
 function stage(id, onDraw) {
   const root = document.getElementById(id), cv = root.querySelector("canvas"), g = cv.getContext("2d");
-  const s = { root, cv, g, w: 0, h: 0, ratio: 1, k: 1, tx: 0, ty: 0, fit: 1 };
+  const s = { root, cv, g, w: 0, h: 0, ratio: 1, k: 1, tx: 0, ty: 0, fit: 1, cx: 0, cy: 0, follow: false, onPan: null };
   s.resize = () => {
     s.ratio = devicePixelRatio || 1; s.w = root.clientWidth; s.h = root.clientHeight;
     cv.width = s.w * s.ratio; cv.height = s.h * s.ratio;
   };
-  s.frame = view => { s.resize(); s.fit = Math.min(s.w, s.h) / 2 / Math.max(view, 100) * .94; onDraw(); };
-  s.x = m => s.w / 2 + s.tx + m * s.fit * s.k;
-  s.y = m => s.h / 2 + s.ty - m * s.fit * s.k;
+  s.frame = (r, cx = 0, cy = 0) => { s.resize(); s.cx = cx; s.cy = cy; s.fit = Math.min(s.w, s.h) / 2 / Math.max(r, 100) * .94; };
+  s.x = m => s.w / 2 + s.tx + (m - s.cx) * s.fit * s.k;
+  s.y = m => s.h / 2 + s.ty - (m - s.cy) * s.fit * s.k;
+  s.mx = px => s.cx + (px - s.w / 2 - s.tx) / (s.fit * s.k);
+  s.my = py => s.cy - (py - s.h / 2 - s.ty) / (s.fit * s.k);
   s.scale = () => {
     const metres = 120 / (s.fit * s.k), nice = d3.tickStep(0, metres, 1);
     root.querySelector(".scale").innerHTML = `${km(nice)}<div style="width:${nice * s.fit * s.k}px"></div>`;
   };
-  d3.select(cv).call(d3.zoom().scaleExtent([.5, 60]).on("zoom", e => {
-    s.k = e.transform.k; s.tx = e.transform.x; s.ty = e.transform.y; onDraw();
-  }));
-  s.reset = () => { d3.select(cv).call(d3.zoom().transform, d3.zoomIdentity); s.k = 1; s.tx = s.ty = 0; };
+  const zoom = d3.zoom().scaleExtent([.02, 60]).on("zoom", e => {
+    const src = e.sourceEvent;
+    if (s.follow && src && src.type !== "wheel") { s.follow = false; if (s.onPan) s.onPan(); }
+    s.k = e.transform.k;
+    if (s.follow && (e.transform.x || e.transform.y)) {
+      d3.select(cv).call(zoom.transform, d3.zoomIdentity.scale(s.k));
+      return;
+    }
+    s.tx = e.transform.x; s.ty = e.transform.y; onDraw();
+  });
+  d3.select(cv).call(zoom);
+  s.reset = (k = 1) => { s.k = k; s.tx = s.ty = 0; d3.select(cv).call(zoom.transform, d3.zoomIdentity.scale(k)); };
   new ResizeObserver(() => { if (s.w && root.clientWidth && (s.w !== root.clientWidth || s.h !== root.clientHeight)) { s.resize(); onDraw(); } }).observe(root);
   return s;
 }
@@ -128,15 +160,68 @@ function drawGhost(s, g, alpha) {
   }
 }
 
+// A trip: its uploads on one clock, and the car's road -----------------------
+function tripColumns(trip) {
+  const parts = trip.drives.map(i => data.points[i]), n = d3.sum(parts, p => p.t.length);
+  const c = { x: new Float64Array(n), y: new Float64Array(n), t: new Float64Array(n), k: new Uint8Array(n), n: new Uint8Array(n) };
+  let o = 0;
+  parts.forEach((p, j) => {
+    for (let i = 0; i < p.t.length; i++, o++) {
+      c.x[o] = p.x[i]; c.y[o] = p.y[i]; c.t[o] = p.t[i] + trip.offsets[j]; c.k[o] = p.k[i]; c.n[o] = p.n[i];
+    }
+  });
+  return c;
+}
+// The car's road: the middle (median: a network WiGLE places far off doesn't
+// pull it) of the networks heard in each 15 s, averaged with its neighbours,
+// and the distance along it. Steps under 15 m are the scatter of a car
+// standing still, not driving.
+function track(c) {
+  const B = 15, T = [], X = [], Y = [];
+  for (let i = 0; i < c.t.length;) {
+    const b = Math.floor(c.t[i] / B), i0 = i;
+    while (i < c.t.length && Math.floor(c.t[i] / B) === b) i++;
+    T.push((b + .5) * B); X.push(d3.median(c.x.subarray(i0, i))); Y.push(d3.median(c.y.subarray(i0, i)));
+  }
+  const smooth = A => A.map((_, j) => d3.mean(A.slice(Math.max(0, j - 1), j + 2)));
+  const tk = { T, X: smooth(X), Y: smooth(Y), D: [0] };
+  for (let j = 1; j < T.length; j++) {
+    const step = Math.hypot(tk.X[j] - tk.X[j - 1], tk.Y[j] - tk.Y[j - 1]);
+    tk.D.push(tk.D[j - 1] + (step > 15 ? step : 0));
+  }
+  // Each network's distance along the road, and a running count of BLE.
+  tk.pd = Float64Array.from(c.t, t => at(tk, tk.D, t));
+  tk.ble = new Uint32Array(c.t.length + 1);
+  for (let i = 0; i < c.t.length; i++) tk.ble[i + 1] = tk.ble[i] + (c.k[i] === BLE);
+  return tk;
+}
+function at(tk, A, t) {
+  const j = d3.bisectRight(tk.T, t);
+  if (j <= 0) return A[0];
+  if (j >= tk.T.length) return A[A.length - 1];
+  return A[j - 1] + (t - tk.T[j - 1]) / (tk.T[j] - tk.T[j - 1]) * (A[j] - A[j - 1]);
+}
+function timeAt(tk, d) {
+  const j = d3.bisectLeft(tk.D, d);
+  if (j <= 0) return tk.T[0];
+  if (j >= tk.D.length) return tk.T[tk.T.length - 1];
+  return tk.T[j - 1] + (d - tk.D[j - 1]) / (tk.D[j] - tk.D[j - 1] || 1) * (tk.T[j] - tk.T[j - 1]);
+}
+
 // The replay ------------------------------------------------------------------
 const replay = (() => {
-  let s, drive = 0, cols = null, duration = 1, cursor = 0, playing = false, last = 0, painted = 0;
+  let s, item = null, cols = null, tk = null, duration = 1, cursor = 0, playing = false, last = 0, painted = 0;
   const layer = document.createElement("canvas");
-  const PULSE = 45, tl = {}, shown = [true, true, true];
+  const tl = {}, shown = [true, true, true];
+  const inset = document.getElementById("inset"), ig = inset.getContext("2d");
+  const followBtn = document.getElementById("follow"), speed = document.getElementById("speed");
+  const isTrip = () => item && item.kind === "trip";
 
-  function view(c) {
-    const r = Array.from(c.x, (x, i) => Math.hypot(x, c.y[i])).sort(d3.ascending);
-    return r[Math.floor(.98 * (r.length - 1))] || 1000;
+  // A drive is framed on itself (most of it: a stray far fix doesn't count).
+  function bounds(c) {
+    const X = Float64Array.from(c.x).sort(), Y = Float64Array.from(c.y).sort(), q = d3.quantileSorted;
+    const x0 = q(X, .01), x1 = q(X, .99), y0 = q(Y, .01), y1 = q(Y, .99);
+    return { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, r: Math.max(x1 - x0, y1 - y0) / 2 * 1.05 };
   }
   function paintTo(idx) {
     const g = layer.getContext("2d");
@@ -145,23 +230,35 @@ const replay = (() => {
     g.setTransform(s.ratio, 0, 0, s.ratio, 0, 0);
     for (let i = painted; i < idx; i++) {
       if (!shown[cols.k[i]]) continue;
+      const x = s.x(cols.x[i]), y = s.y(cols.y[i]);
+      if (x < -4 || y < -4 || x > s.w + 4 || y > s.h + 4) continue;
       g.fillStyle = KIND_COLOUR[cols.k[i]]; g.globalAlpha = cols.n[i] ? .85 : .4;
-      const r = cols.n[i] ? 1.6 : 1;
-      g.beginPath(); g.arc(s.x(cols.x[i]), s.y(cols.y[i]), r, 0, 7); g.fill();
+      g.beginPath(); g.arc(x, y, cols.n[i] ? 1.6 : 1, 0, 7); g.fill();
     }
     g.globalAlpha = 1; painted = idx;
   }
   function draw() {
     if (!cols) return;
-    const idx = d3.bisectRight(cols.t, cursor), g = s.g;
+    const trip = isTrip(), idx = d3.bisectRight(cols.t, cursor), g = s.g;
+    const car = trip ? [at(tk, tk.X, cursor), at(tk, tk.Y, cursor)] : null;
+    if (trip && s.follow) { s.cx = car[0]; s.cy = car[1]; painted = 0; }
     paintTo(idx);
     g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, s.cv.width, s.cv.height); g.drawImage(layer, 0, 0);
     g.setTransform(s.ratio, 0, 0, s.ratio, 0, 0);
-    // What's just been heard rings outward, and the newest few mark the car:
-    // every type does that, so the car keeps moving with a type filtered out.
+    if (trip) {
+      // The road so far: out here there are no older drives' streets.
+      const j = d3.bisectRight(tk.T, cursor);
+      g.strokeStyle = rgba(INK_2, .35); g.lineWidth = 1.5; g.beginPath();
+      for (let i = 0; i < j; i++) { const x = s.x(tk.X[i]), y = s.y(tk.Y[i]); if (i) g.lineTo(x, y); else g.moveTo(x, y); }
+      if (j) g.lineTo(s.x(car[0]), s.y(car[1]));
+      g.stroke();
+    }
+    // What's just been heard rings outward (for longer at higher speeds), and
+    // marks the car on a drive; a trip's car rides its road.
+    const pulse = Math.max(45, .75 * +speed.value);
     let sx = 0, sy = 0, c = 0;
-    for (let i = idx - 1; i >= 0 && cursor - cols.t[i] < PULSE; i--) {
-      const age = (cursor - cols.t[i]) / PULSE, x = s.x(cols.x[i]), y = s.y(cols.y[i]);
+    for (let i = idx - 1; i >= 0 && cursor - cols.t[i] < pulse; i--) {
+      const age = (cursor - cols.t[i]) / pulse, x = s.x(cols.x[i]), y = s.y(cols.y[i]);
       if (shown[cols.k[i]]) {
         g.strokeStyle = KIND_COLOUR[cols.k[i]]; g.globalAlpha = (1 - age) * .9; g.lineWidth = 1.5;
         g.beginPath(); g.arc(x, y, 2 + age * (cols.n[i] ? 16 : 9), 0, 7); g.stroke();
@@ -169,42 +266,128 @@ const replay = (() => {
       if (c < 24) { sx += x; sy += y; c++; }
     }
     g.globalAlpha = 1;
+    if (trip) { sx = s.x(car[0]); sy = s.y(car[1]); c = 1; }
     if (c) {
       g.fillStyle = INK; g.strokeStyle = SURFACE; g.lineWidth = 2;
       g.beginPath(); g.arc(sx / c, sy / c, 6, 0, 7); g.fill(); g.stroke();
     }
     let total = 0, fresh = 0; const kinds = [0, 0, 0];
     for (let i = 0; i < idx; i++) if (shown[cols.k[i]]) { total++; fresh += cols.n[i]; kinds[cols.k[i]]++; }
-    const d = data.drives[drive];
-    document.getElementById("r-clock").textContent = d.start ? clock(new Date((d.start + cursor) * 1000)) : "";
+    document.getElementById("r-clock").textContent = trip ? tripClock() : item.d.start ? clock(new Date((item.d.start + cursor) * 1000)) : "";
     document.getElementById("r-count").textContent = [`${num(total)} networks, ${num(fresh)} new`,
       ...KIND_LABEL.flatMap((l, i) => shown[i] ? [`${num(kinds[i])} ${l}`] : [])].join(" · ");
-    if (tl.head) tl.head.attr("x1", tl.x(cursor)).attr("x2", tl.x(cursor));
+    let line = "";
+    if (trip) {
+      const d = at(tk, tk.D, cursor), lo = d3.bisectLeft(tk.pd, d - 1000);
+      line = `${km(d)} of ${km(tk.D[tk.D.length - 1])} · ${num(tk.ble[idx] - tk.ble[Math.min(lo, idx)])} BLE in the last km`;
+      drawInset(car);
+    }
+    document.getElementById("r-trip").textContent = line;
+    if (tl.head) { const hx = tl.at(); tl.head.attr("x1", hx).attr("x2", hx); }
     s.scale();
   }
+  // The wall-clock time at the cursor, or how long the stop it's in was.
+  function tripClock() {
+    const trip = item.d, j = Math.max(0, d3.bisectRight(trip.offsets, cursor) - 1);
+    const d = data.drives[trip.drives[j]], into = cursor - trip.offsets[j];
+    if (into > d.end - d.start && j + 1 < trip.drives.length) {
+      return `Stopped · ${span(data.drives[trip.drives[j + 1]].start - d.end)}`;
+    }
+    return d.start ? dayClock(new Date((d.start + Math.min(into, d.end - d.start)) * 1000)) : "";
+  }
+  // The whole trip, small: the road, the part driven, home, the car and what
+  // the big view shows. A click jumps to the nearest point of the road.
+  function drawInset(car) {
+    const W = inset.clientWidth, H = inset.clientHeight, r = devicePixelRatio || 1;
+    if (!W) return;
+    if (inset.width !== W * r || inset.height !== H * r) { inset.width = W * r; inset.height = H * r; }
+    const b = tk.box, sc = Math.min((W - 16) / (b.x1 - b.x0 || 1), (H - 16) / (b.y1 - b.y0 || 1));
+    const mx = (b.x0 + b.x1) / 2, my = (b.y0 + b.y1) / 2;
+    const px = x => W / 2 + (x - mx) * sc, py = y => H / 2 - (y - my) * sc;
+    tk.view = { W, H, sc, mx, my };
+    ig.setTransform(r, 0, 0, r, 0, 0); ig.clearRect(0, 0, W, H);
+    const road = (j1, colour, width) => {
+      ig.strokeStyle = colour; ig.lineWidth = width; ig.beginPath();
+      for (let i = 0; i < j1; i++) { if (i) ig.lineTo(px(tk.X[i]), py(tk.Y[i])); else ig.moveTo(px(tk.X[i]), py(tk.Y[i])); }
+      ig.stroke();
+    };
+    road(tk.T.length, INK_3, 1);
+    road(d3.bisectRight(tk.T, cursor), INK_2, 1.5);
+    if (data.centered !== "median") { ig.fillStyle = INK_2; ig.fillRect(px(0) - 2.5, py(0) - 2.5, 5, 5); }
+    const x0 = px(s.mx(0)), x1 = px(s.mx(s.w)), y0 = py(s.my(0)), y1 = py(s.my(s.h));
+    ig.strokeStyle = INK; ig.lineWidth = 1;
+    ig.strokeRect(Math.min(x0, x1), Math.min(y0, y1), Math.max(3, Math.abs(x1 - x0)), Math.max(3, Math.abs(y1 - y0)));
+    ig.fillStyle = INK; ig.beginPath(); ig.arc(px(car[0]), py(car[1]), 3, 0, 7); ig.fill();
+  }
+  inset.addEventListener("click", e => {
+    if (!tk || !tk.view) return;
+    const { W, H, sc, mx, my } = tk.view, box = inset.getBoundingClientRect();
+    const x = mx + (e.clientX - box.left - W / 2) / sc, y = my - (e.clientY - box.top - H / 2) / sc;
+    const j = d3.minIndex(tk.T, (_, i) => (tk.X[i] - x) ** 2 + (tk.Y[i] - y) ** 2);
+    cursor = tk.T[j]; follow(true); draw();
+  });
+  function follow(on) {
+    s.follow = on;
+    followBtn.setAttribute("aria-pressed", on); followBtn.textContent = on ? "Following" : "Follow";
+    if (on) s.reset(s.k);
+  }
+
   function timeline() {
     const box = document.getElementById("timeline"), w = box.clientWidth - 32, h = 58, m = { b: 16 };
     box.innerHTML = "";
-    const svg = d3.select(box).append("svg").attr("viewBox", `0 0 ${w} ${h}`).attr("aria-label", "Sightings over the drive; drag to scrub");
-    tl.x = d3.scaleLinear([0, duration], [0, w]);
-    const times = cols.t.filter((_, i) => shown[cols.k[i]]);
-    const bins = d3.bin().domain([0, duration]).thresholds(Math.min(120, Math.floor(w / 6)))(times);
-    const y = d3.scaleLinear([0, d3.max(bins, b => b.length) || 1], [h - m.b, 2]);
-    svg.append("g").selectAll("rect").data(bins).join("rect")
-      .attr("x", b => tl.x(b.x0) + 1).attr("width", b => Math.max(1, tl.x(b.x1) - tl.x(b.x0) - 2))
-      .attr("y", b => y(b.length)).attr("height", b => y(0) - y(b.length)).attr("rx", 1.5).attr("fill", INK_3);
-    const d = data.drives[drive], t = d3.scaleTime([new Date(d.start * 1000), new Date((d.start + duration) * 1000)], [0, w]);
-    svg.append("g").attr("class", "axis").attr("transform", `translate(0,${h - m.b})`)
-      .call(d3.axisBottom(t).ticks(Math.max(3, w / 110)).tickSize(3)).select(".domain").remove();
+    const svg = d3.select(box).append("svg").attr("viewBox", `0 0 ${w} ${h}`);
+    let seek;
+    if (isTrip()) {
+      // A trip unrolled: distance along the road, networks per stretch by
+      // type. Towns are the peaks; BLE out on the highway is other cars.
+      svg.attr("aria-label", "Networks along the trip by distance, stacked by type; drag to scrub");
+      const total = tk.D[tk.D.length - 1] || 1, nb = Math.max(1, Math.min(160, Math.floor(w / 5))), width = total / nb;
+      const x = d3.scaleLinear([0, total], [0, w]), counts = Array.from({ length: nb }, () => [0, 0, 0]);
+      for (let i = 0; i < tk.pd.length; i++) if (shown[cols.k[i]]) counts[Math.min(nb - 1, Math.floor(tk.pd[i] / width))][cols.k[i]]++;
+      const y = d3.scaleLinear([0, d3.max(counts, c => c[0] + c[1] + c[2]) || 1], [h - m.b, 2]);
+      const bars = svg.append("g");
+      counts.forEach((c, b) => {
+        let base = 0;
+        c.forEach((v, k) => {
+          if (!v) return;
+          bars.append("rect").attr("x", x(b * width) + .5).attr("width", Math.max(1, x(width) - 1))
+            .attr("y", y(base + v)).attr("height", y(base) - y(base + v)).attr("fill", KIND_COLOUR[k]).attr("opacity", .7);
+          base += v;
+        });
+      });
+      svg.append("g").attr("class", "axis").attr("transform", `translate(0,${h - m.b})`)
+        .call(d3.axisBottom(x).ticks(Math.max(3, w / 110)).tickSize(3).tickFormat(d => d ? km(d) : "")).select(".domain").remove();
+      for (const stop of item.d.stops) {
+        const sx = x(at(tk, tk.D, stop.at));
+        svg.append("line").attr("x1", sx).attr("x2", sx).attr("y1", 0).attr("y2", h - m.b)
+          .attr("stroke", INK_2).attr("stroke-dasharray", "2 3").append("title").text(`Stopped ${span(stop.s)}`);
+      }
+      tl.at = () => x(at(tk, tk.D, cursor));
+      seek = px => timeAt(tk, x.invert(px));
+    } else {
+      svg.attr("aria-label", "Sightings over the drive; drag to scrub");
+      const x = d3.scaleLinear([0, duration], [0, w]);
+      const times = cols.t.filter((_, i) => shown[cols.k[i]]);
+      const bins = d3.bin().domain([0, duration]).thresholds(Math.min(120, Math.floor(w / 6)))(times);
+      const y = d3.scaleLinear([0, d3.max(bins, b => b.length) || 1], [h - m.b, 2]);
+      svg.append("g").selectAll("rect").data(bins).join("rect")
+        .attr("x", b => x(b.x0) + 1).attr("width", b => Math.max(1, x(b.x1) - x(b.x0) - 2))
+        .attr("y", b => y(b.length)).attr("height", b => y(0) - y(b.length)).attr("rx", 1.5).attr("fill", INK_3);
+      const d = item.d, t = d3.scaleTime([new Date(d.start * 1000), new Date((d.start + duration) * 1000)], [0, w]);
+      svg.append("g").attr("class", "axis").attr("transform", `translate(0,${h - m.b})`)
+        .call(d3.axisBottom(t).ticks(Math.max(3, w / 110)).tickSize(3)).select(".domain").remove();
+      tl.at = () => x(cursor);
+      seek = px => x.invert(px);
+    }
     tl.head = svg.append("line").attr("y1", 0).attr("y2", h - m.b).attr("stroke", INK).attr("stroke-width", 2);
-    const seek = e => { cursor = Math.max(0, Math.min(duration, tl.x.invert(d3.pointer(e, svg.node())[0]))); draw(); };
-    svg.call(d3.drag().container(svg.node()).on("start drag", seek));
-    svg.on("click", seek);
+    const go = e => { cursor = Math.max(0, Math.min(duration, seek(d3.pointer(e, svg.node())[0]))); if (isTrip()) follow(true); draw(); };
+    svg.call(d3.drag().container(svg.node()).on("start drag", go));
+    svg.on("click", go);
   }
   function tick(now) {
     if (!playing) return;
     const dt = Math.min(.1, (now - last) / 1000); last = now;
-    cursor += dt * +document.getElementById("speed").value;
+    cursor += dt * +speed.value;
     if (cursor >= duration) { cursor = duration; set(false); }
     draw();
     if (playing) requestAnimationFrame(tick);
@@ -214,10 +397,29 @@ const replay = (() => {
     document.getElementById("play").textContent = on ? "Pause" : "Play";
     if (on) { last = performance.now(); requestAnimationFrame(tick); }
   }
-  function load(i) {
-    drive = i; cols = data.points[i];
-    duration = Math.max(60, d3.max(cols.t) || 60); cursor = 0; painted = 0;
-    s.reset(); s.frame(view(cols)); timeline(); draw();
+  function load(value) {
+    const [kind, i] = value.split(":");
+    if (kind === "t") {
+      const trip = data.trips[+i];
+      item = { kind: "trip", d: trip }; cols = tripColumns(trip); tk = track(cols);
+      const xs = tk.X.concat(data.centered !== "median" ? [0] : []), ys = tk.Y.concat(data.centered !== "median" ? [0] : []);
+      tk.box = { x0: d3.min(xs), x1: d3.max(xs), y0: d3.min(ys), y1: d3.max(ys) };
+      duration = Math.max(60, trip.duration);
+      if (+speed.value < 600) speed.value = "600";
+    } else {
+      item = { kind: "drive", d: data.drives[+i] }; cols = data.points[+i]; tk = null;
+      duration = Math.max(60, d3.max(cols.t) || 60);
+    }
+    cursor = 0; painted = 0; tl.head = null;
+    inset.hidden = followBtn.hidden = !isTrip();
+    if (isTrip()) {
+      s.frame(1500, tk.X[0], tk.Y[0]); follow(true);  // a street-level window that rides with the car
+      s.reset(1);
+    } else {
+      const b = bounds(cols);
+      s.follow = false; s.frame(b.r, b.cx, b.cy); s.reset(1);
+    }
+    timeline(); draw();
     if (!REDUCED) set(true);
   }
   function filters() {
@@ -231,12 +433,19 @@ const replay = (() => {
   return {
     start() {
       s = stage("replay-stage", () => { painted = 0; draw(); });
+      s.onPan = () => follow(false);
+      followBtn.onclick = () => { follow(!s.follow); draw(); };
+      const trips = data.trips || [], local = data.drives.map((d, i) => [d, i]).filter(([d]) => d.trip == null);
       const sel = document.getElementById("drive");
-      sel.innerHTML = data.drives.map((d, i) => `<option value="${i}">${driveName(d)} · ${num(d.contacts)}</option>`).join("");
-      sel.onchange = () => load(+sel.value);
+      sel.innerHTML =
+        (trips.length ? `<optgroup label="Trips">${trips.map((t, i) => `<option value="t:${i}">${tripName(t)} · ${num(t.contacts)}</option>`).join("")}</optgroup>` : "") +
+        (local.length ? `<optgroup label="Drives">${local.map(([d, i]) => `<option value="d:${i}">${driveName(d)} · ${num(d.contacts)}</option>`).join("")}</optgroup>` : "");
+      const tripFirst = trips.length && (!local.length || trips[0].end > local[0][0].start);
+      sel.value = tripFirst ? "t:0" : `d:${local[0][1]}`;
+      sel.onchange = () => load(sel.value);
       document.getElementById("play").onclick = () => { if (!playing && cursor >= duration) cursor = 0; set(!playing); };
       filters();
-      load(0);
+      load(sel.value);
     },
   };
 })();
@@ -252,8 +461,9 @@ const replay = (() => {
   if (!data.drives.length) { msg.textContent = "No drives yet: they appear once WiGLE has processed an upload."; return; }
   msg.remove();
   ghost = data.ghost;
+  const trips = (data.trips || []).length, local = data.drives.filter(d => d.trip == null).length;
   document.querySelector("#sub").textContent =
-    `${data.drives.length} drives, ${num(d3.sum(data.drives, d => d.contacts))} sightings, streets from ${data.ghost_drives} older drives`;
+    `${local} drive${local === 1 ? "" : "s"}, ${trips} trip${trips === 1 ? "" : "s"}, ${num(d3.sum(data.drives, d => d.contacts))} sightings, streets from ${data.ghost_drives} older drives`;
   document.getElementById("replay").hidden = false;
   replay.start();
 })();

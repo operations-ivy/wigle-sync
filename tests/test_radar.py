@@ -20,10 +20,10 @@ KML = """<?xml version="1.0"?><kml><Document>
 </Document></kml>"""
 
 
-def kml(*nets):
-    """A KML with one placemark per (netid, lat, lon)."""
+def kml(*nets, at="2026-10-09T21:15:02.000-04:00"):
+    """A KML with one placemark per (netid, lat, lon), all seen at `at`."""
     marks = "".join(
-        f"<Placemark><name>n</name><description>Network ID: {n}&lt;br/&gt;Time: 2026-10-09T21:15:02.000-04:00"
+        f"<Placemark><name>n</name><description>Network ID: {n}&lt;br/&gt;Time: {at}"
         f"&lt;br/&gt;Type: WIFI</description><Point><coordinates>{lon},{lat}</coordinates></Point></Placemark>"
         for n, lat, lon in nets
     )
@@ -125,6 +125,7 @@ def test_recent_drives_in_full_older_ones_as_ghosts_a_few_at_a_time():
     with (
         mock.patch.object(radar.requests, "get", side_effect=fake_wigle(uploads, kmls, calls)),
         mock.patch.object(radar, "RADAR_UPLOADS", 2),
+        mock.patch.object(radar, "TRIP_UPLOADS", 0),
         mock.patch.object(radar, "FETCHES_PER_REFRESH", 1),
     ):
         r.refresh()
@@ -156,7 +157,10 @@ def test_a_network_is_new_only_on_the_first_drive_that_saw_it():
     ):
         r.refresh()
     snap = r.build_page(now=1791595202.0)
-    assert [(d["date"], d["contacts"], d["new"]) for d in snap["drives"]] == [("2026-10-10", 2, 1), ("2026-10-09", 2, 1)]
+    assert [(d["date"], d["contacts"], d["new"]) for d in snap["drives"]] == [
+        ("2026-10-10", 2, 1),
+        ("2026-10-09", 2, 1),
+    ]
     assert sum(sum(c["n"]) for c in snap["points"]) == 2
     assert snap["ghost_drives"] == 1 and snap["ghost"]
     out = json.dumps(snap)
@@ -195,3 +199,79 @@ def test_a_failed_fetch_partway_still_shows_what_loaded():
     snap = json.loads(gzip.decompress(r.page_gz()))  # published even though the refresh failed
     assert [d["date"] for d in snap["drives"]] == ["2026-10-10", "2026-10-09"]
     assert snap["ghost_drives"] == 0 and r.first_load_done.is_set()
+
+
+def test_home_is_where_the_local_drives_cluster_not_the_median():
+    local = [(40.0 + i * 0.002, -75.0 - i * 0.002) for i in range(5)]
+    trip = [(40.5 + i * 0.3, -75.0 + i * 0.2) for i in range(8)]  # more uploads, spread out
+    lat, lon = radar.home_estimate(local + trip)
+    assert abs(lat - 40.004) < 0.01 and abs(lon + 75.004) < 0.01
+    assert radar.home_estimate([]) is None
+
+
+def test_an_upload_is_a_trip_when_it_reaches_far_from_home():
+    home = (40.0, -75.0)
+    assert not radar.is_trip([(40.1, -75.0)] * 50, home)  # about 11 km
+    assert radar.is_trip([(40.0, -75.0)] * 10 + [(41.0, -75.0)] * 90, home)  # leaving for 111 km
+    assert not radar.is_trip([(40.0, -75.0)] * 99 + [(45.0, -75.0)], home)  # one bad fix
+
+
+def test_a_trips_uploads_share_one_clock_with_long_gaps_cut_to_a_pause():
+    offsets, stops, duration = radar.trip_timeline([(1000, 2000), (2010, 3000), (90000, 91000)])
+    assert offsets == [0, 1010, 2000 + radar.STOP_PAUSE_S]
+    assert stops == [{"at": 2000, "s": 87000}]
+    assert duration == 3000 + radar.STOP_PAUSE_S
+
+
+def test_local_uploads_that_carry_on_from_a_trip_join_it():
+    spans = {"a": (0, 100), "t1": (110, 5000), "t2": (5010, 9000), "home": (9020, 9200), "later": (90000, 91000)}
+    chron = ["g", "a", "t1", "t2", "home", "later", "t3"]
+    runs = radar.trip_runs(chron, {"t1", "t2", "t3"}, spans)
+    # "a" (setting off) and "home" run on with no stop; "later" is a day on,
+    # and "g", a ghost, never joins.
+    assert runs == [["a", "t1", "t2", "home"], ["t3"]]
+
+
+def test_a_trip_keeps_its_uploads_without_pushing_out_the_local_drives():
+    home, away = (40.0, -75.0), (41.0, -75.0)  # away is 111 km north
+    uploads = [
+        done(t) for t in ("20261012-L3", "20261011-T2", "20261011-T1", "20261010-L2", "20261009-L1", "20261008-L0")
+    ]
+    kmls = {
+        "20261011-T1": kml(("t1a", *away), ("t1b", 41.0, -75.01), at="2026-10-11T10:00:00.000-04:00"),
+        "20261011-T2": kml(("t2", *away), at="2026-10-11T13:00:00.000-04:00"),
+    }
+    for t in ("20261012-L3", "20261010-L2", "20261009-L1", "20261008-L0"):
+        kmls[t] = kml((t, *home))
+    calls = []
+    r = radar.Radar(("name", "token"))
+    with (
+        mock.patch.object(radar.requests, "get", side_effect=fake_wigle(uploads, kmls, calls)),
+        mock.patch.object(radar, "RADAR_UPLOADS", 2),
+        mock.patch.object(radar, "TRIP_UPLOADS", 2),
+    ):
+        r.refresh()
+        assert set(r._recent) == {"20261012-L3", "20261011-T2", "20261011-T1", "20261010-L2"}
+        assert set(r._ghost) == {"20261009-L1", "20261008-L0"}
+        snap = r.build_page()
+        assert snap["centered"] == "estimated"
+        assert [d["trip"] for d in snap["drives"]] == [None, 0, 0, None]
+        (trip,) = snap["trips"]
+        assert trip["drives"] == [2, 1]  # oldest first
+        assert trip["contacts"] == 3 and trip["stops"] == [{"at": 0, "s": 3 * 3600}]
+        assert trip["offsets"] == [0, radar.STOP_PAUSE_S]
+        assert 110000 < snap["points"][1]["y"][0] < 112000  # metres north of home
+        assert snap["view_m"] < 1000  # framed on the local drives
+        # Five new local drives later, the trip has aged out: dropped, not a
+        # ghost, and not fetched again.
+        for i in range(5):
+            t = f"2026101{3 + i}-N{i}"
+            uploads.insert(0, done(t))
+            kmls[t] = kml((t, *home))
+        r.refresh()
+        assert not {"20261011-T2", "20261011-T1"} & (set(r._recent) | set(r._ghost))
+        assert r._far == {"20261011-T2", "20261011-T1"}
+        calls.clear()
+        r.refresh()
+        assert calls == ["transactions"]
+    assert r.build_page()["trips"] == []
