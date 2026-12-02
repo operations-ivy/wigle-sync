@@ -18,9 +18,13 @@ processed, so each KML is fetched once and kept.
   of drives draw the street grid without a map. They're fetched a few
   per refresh, to go easy on WiGLE's API.
 
-Network names never leave parse_kml. Network IDs are only used to tell repeat
-sightings from first ones, as an in-memory hash, and never leave this module.
-Positions leave as metres from the centre, never as coordinates.
+Wi-Fi network names (SSIDs) reach the page, for its journal of what a drive
+heard: the page is internal (*.brick resolves to a LAN address), and each name
+is sent once, as an entry in the page's name table. Other kinds' names (BLE
+and Bluetooth: mostly device models) never leave parse_kml. Network IDs are
+only used to tell repeat sightings from first ones, as an in-memory hash, and
+never leave this module. Positions leave as metres from the centre, never as
+coordinates.
 
 The centre is home: RADAR_CENTER ("lat,lon", from the wigle-sync Secret) when
 set, otherwise estimated from where the uploads' middles cluster (drives
@@ -34,21 +38,22 @@ from __future__ import annotations
 
 import gzip
 import hashlib
-import itertools
 import html
+import itertools
 import json
 import math
 import os
 import re
 import statistics
+import sys
 import threading
 import time
 from collections import Counter
 from datetime import datetime
 from typing import Any
 
-import requests
 import brick_observe
+import requests
 
 import console_metrics
 from wigle_client import WIGLE_API_URL
@@ -89,6 +94,7 @@ _COORDS = re.compile(r"<coordinates>\s*([-\d.]+),([-\d.]+)")
 _TIME = re.compile(r"Time:\s*(?:</b>)?\s*([0-9T:.+-]+)")
 _TYPE = re.compile(r"Type:\s*(?:</b>)?\s*([A-Za-z]+)")
 _NETID = re.compile(r"Network ID:\s*(?:<b>)?\s*([^<\s]+)")
+_NAME = re.compile(r"<name>(.*?)</name>", re.S)
 _TRANSID_DATE = re.compile(r"^(\d{4})(\d{2})(\d{2})-")
 
 
@@ -97,8 +103,10 @@ def _key(netid: str) -> int:
     return int.from_bytes(hashlib.blake2b(netid.lower().encode(), digest_size=8).digest(), "big")
 
 
-def parse_kml(text: str) -> list[tuple[float, float, float, str, int]]:
-    """(lat, lon, seen epoch seconds, type, key) for each located network."""
+def parse_kml(text: str) -> list[tuple[float, float, float, str, int, str]]:
+    """(lat, lon, seen epoch seconds, type, key, name) for each located
+    network. The name is kept for Wi-Fi only ("" for other kinds), interned:
+    one name is shared by many networks and drives."""
     out = []
     for body in _PLACEMARK.findall(text):
         coords = _COORDS.search(body)
@@ -112,7 +120,11 @@ def parse_kml(text: str) -> list[tuple[float, float, float, str, int]]:
         except ValueError:
             continue
         key = _key(netid.group(1)) if netid else _key(f"{lat:.5f},{lon:.5f}")
-        out.append((round(lat, 5), round(lon, 5), when, (kind.group(1) if kind else "wifi").lower(), key))
+        kind_name = (kind.group(1) if kind else "wifi").lower()
+        name = ""
+        if kind_name == "wifi" and (m := _NAME.search(body)):
+            name = sys.intern(html.unescape(m.group(1)).strip())
+        out.append((round(lat, 5), round(lon, 5), when, kind_name, key, name))
     return out
 
 
@@ -150,15 +162,20 @@ def main_run(times: list[float]) -> tuple[float, float]:
     return times[a], times[b]
 
 
-def drive_columns(points, firsts: set[int], center: tuple[float, float]) -> tuple[dict[str, Any], dict[str, list]]:
+def drive_columns(
+    points, firsts: set[int], center: tuple[float, float], names: dict[str, int] | None = None
+) -> tuple[dict[str, Any], dict[str, list]]:
     """One drive's summary and its points as columns: x, y (metres from the
-    centre), t (seconds from the drive's start), k (index into KINDS), n (new)."""
+    centre), t (seconds from the drive's start), k (index into KINDS), n (new),
+    s (the Wi-Fi name's index in `names`, which grows as new names turn up;
+    -1 for other kinds and unnamed points)."""
+    names = {} if names is None else names
     lat0, lon0 = map(math.radians, center)
     start, end = main_run(sorted(p[2] for p in points if p[2]))
-    cols: dict[str, list] = {"x": [], "y": [], "t": [], "k": [], "n": []}
+    cols: dict[str, list] = {"x": [], "y": [], "t": [], "k": [], "n": [], "s": []}
     kinds = dict.fromkeys(KINDS, 0)
     # Clamped times included, so the page can bisect on t.
-    for lat, lon, seen, kind, key in sorted(points, key=lambda p: min(max(p[2], start), end)):
+    for lat, lon, seen, kind, key, name in sorted(points, key=lambda p: min(max(p[2], start), end)):
         x, y = _metres(lat, lon, lat0, lon0)
         kind = kind if kind in kinds else "wifi"
         kinds[kind] += 1
@@ -167,6 +184,7 @@ def drive_columns(points, firsts: set[int], center: tuple[float, float]) -> tupl
         cols["t"].append(round(min(max(0.0, seen - start), end - start)) if seen else 0)
         cols["k"].append(KINDS.index(kind))
         cols["n"].append(int(key in firsts))
+        cols["s"].append(names.setdefault(name, len(names)) if name and kind == "wifi" else -1)
     return {"start": round(start), "end": round(end), "kinds": kinds}, cols
 
 
@@ -295,6 +313,7 @@ def empty_page() -> dict[str, Any]:
         "drives": [],
         "points": [],
         "trips": [],
+        "names": [],
         "ghost": [],
         "ghost_drives": 0,
     }
@@ -461,9 +480,9 @@ class Radar:
         if not recent:
             return empty_page()
         center = home or _middle(p[:2] for t in order for p in recent[t])
-        drives, columns = [], []
+        drives, columns, names = [], [], {}
         for t in order:
-            summary, cols = drive_columns(recent[t], firsts[t], center)
+            summary, cols = drive_columns(recent[t], firsts[t], center, names)
             drives.append(
                 {"date": drive_date(t), "contacts": len(recent[t]), "new": len(firsts[t]), **summary, "trip": None}
             )
@@ -489,6 +508,7 @@ class Radar:
             "drives": drives,
             "points": columns,
             "trips": trips,
+            "names": list(names),
             "ghost": ghost_cells(cells, center),
             "ghost_drives": ghost_drives,
         }

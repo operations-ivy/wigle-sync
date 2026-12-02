@@ -54,6 +54,36 @@
   #timeline svg { display: block; width: 100%; height: 100%; cursor: ew-resize; touch-action: none; }
   svg text { fill: var(--ink-2); font-size: 11px; }
   .axis path, .axis line { stroke: var(--line); }
+  /* The journal: the Wi-Fi names heard so far, beside the map. */
+  .view { flex: 1; min-height: 0; display: flex; }
+  #journal { width: 300px; flex: none; display: flex; flex-direction: column; border-left: 1px solid var(--line); min-height: 0; }
+  #journal[hidden] { display: none; }
+  #journal header { display: block; padding: 10px 12px 6px; border: 0; }
+  #journal h2 { font-size: 14px; margin: 0; font-weight: 700; letter-spacing: .06em; }
+  #j-sum { color: var(--ink-3); font-size: 13px; font-variant-numeric: tabular-nums; }
+  #journal .tools { display: flex; flex-direction: column; gap: 6px; padding: 0 12px 8px; border-bottom: 1px solid var(--line); }
+  #journal input[type="search"] { background: var(--surface-2); color: var(--ink); border: 1px solid var(--line); border-radius: 6px;
+                                  font: inherit; padding: 5px 8px; min-height: 34px; width: 100%; }
+  #journal .tools label { color: var(--ink-2); display: inline-flex; align-items: center; gap: 6px; min-height: 28px; cursor: pointer; }
+  #journal .tools input[type="checkbox"] { margin: 0; accent-color: var(--ink-2); }
+  #j-list { list-style: none; margin: 0; padding: 4px 0; overflow-y: auto; flex: 1; min-height: 0;
+             scrollbar-color: var(--line) transparent; }
+  #j-list li { display: flex; gap: 10px; padding: 1px 12px; }
+  #j-list .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+  #j-list .ct { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+  #j-list li.new .nm { color: var(--wifi); }
+  #j-list li.new .nm::after { content: " new"; color: var(--ink-3); font-size: 12px; }
+  #j-list li.hid .nm { color: var(--ink-3); font-style: italic; }
+  #j-list li.bump { animation: bump .8s ease-out; }
+  @keyframes bump { from { background: rgba(147, 179, 215, .22); } to { background: transparent; } }
+  @media (prefers-reduced-motion: reduce) { #j-list li.bump { animation: none; } }
+  #j-note { color: var(--ink-3); padding: 8px 12px; font-size: 13px; }
+  #j-note:empty { display: none; }
+  @media (max-width: 760px) { .view { flex-direction: column; }
+                              #journal { width: auto; height: 40vh; border-left: 0; border-top: 1px solid var(--line); }
+                              #journal .tools { flex-direction: row; align-items: center; gap: 10px; }
+                              #journal input[type="search"] { flex: 1; width: auto; min-width: 0; }
+                              #j-note { display: none; } }
   #msg { padding: 40px 16px; color: var(--ink-2); text-align: center; }
   @media (max-width: 600px) { #sub { margin-left: 0; width: 100%; order: 3; } .readout b { font-size: 20px; }
                                .stage canvas.inset { width: 112px; height: 112px; } }
@@ -79,11 +109,22 @@
       <button class="ctl" id="follow" aria-pressed="true" hidden>Following</button>
       <span id="kinds" role="group" aria-label="Network types to show"></span>
     </div>
+    <div class="view">
     <div class="stage" id="replay-stage">
       <canvas aria-label="Networks appearing along the drive, over the street grid of older drives"></canvas>
       <div class="readout"><b id="r-clock"></b><span id="r-count"></span><em id="r-trip"></em></div>
       <canvas class="inset" id="inset" hidden aria-label="The whole trip; click to jump there"></canvas>
       <div class="scale"></div>
+    </div>
+    <aside id="journal" aria-label="Wi-Fi names heard so far" hidden>
+      <header><h2>HEARD SO FAR</h2><div id="j-sum"></div></header>
+      <div class="tools">
+        <input type="search" id="j-filter" placeholder="Filter names" aria-label="Filter names" autocomplete="off" spellcheck="false">
+        <label title="Hide hidden networks and default router names"><input type="checkbox" id="j-plain"> Hide hidden and default names</label>
+      </div>
+      <ol id="j-list"></ol>
+      <div id="j-note"></div>
+    </aside>
     </div>
     <div id="timeline"></div>
   </section>
@@ -163,11 +204,11 @@ function drawGhost(s, g, alpha) {
 // A trip: its uploads on one clock, and the car's road -----------------------
 function tripColumns(trip) {
   const parts = trip.drives.map(i => data.points[i]), n = d3.sum(parts, p => p.t.length);
-  const c = { x: new Float64Array(n), y: new Float64Array(n), t: new Float64Array(n), k: new Uint8Array(n), n: new Uint8Array(n) };
+  const c = { x: new Float64Array(n), y: new Float64Array(n), t: new Float64Array(n), k: new Uint8Array(n), n: new Uint8Array(n), s: new Int32Array(n) };
   let o = 0;
   parts.forEach((p, j) => {
     for (let i = 0; i < p.t.length; i++, o++) {
-      c.x[o] = p.x[i]; c.y[o] = p.y[i]; c.t[o] = p.t[i] + trip.offsets[j]; c.k[o] = p.k[i]; c.n[o] = p.n[i];
+      c.x[o] = p.x[i]; c.y[o] = p.y[i]; c.t[o] = p.t[i] + trip.offsets[j]; c.k[o] = p.k[i]; c.n[o] = p.n[i]; c.s[o] = p.s ? p.s[i] : -1;
     }
   });
   return c;
@@ -207,6 +248,106 @@ function timeAt(tk, d) {
   if (j >= tk.D.length) return tk.T[tk.T.length - 1];
   return tk.T[j - 1] + (d - tk.D[j - 1]) / (tk.D[j] - tk.D[j - 1] || 1) * (tk.T[j] - tk.T[j - 1]);
 }
+
+// The journal -----------------------------------------------------------------
+// One row per Wi-Fi name heard up to the cursor, the most recently heard at
+// the top, with a tally of the networks (access points) heard under it. A
+// name is new when no older drive on the page heard it.
+// Default router names are a guess from common ISP and vendor patterns.
+const DEFAULT_NAME = new RegExp("^(" + [
+  "\\(no SSID\\)", "xfinitywifi", "Xfinity ?Mobile", "XFINITY", "(Fios|FiOS)-[A-Za-z0-9]{5}(-5G)?",
+  "ATT[A-Za-z0-9]{3,7}(_5G)?", "ATT-WIFI-[A-Za-z0-9]+", "NETGEAR\\d{2,3}(-5G|-2G)?", "(MySpectrumWiFi|SpectrumSetup)[A-Za-z0-9-]*",
+  "TP-(Link|LINK)_[A-F0-9]{4,6}(_5G)?", "(Verizon|VZW)[-_][A-Za-z0-9-]+", "(CenturyLink|Quantum)\\d{4}[A-Z0-9]*(-5G)?",
+  "DIRECT-.*", "HP-Print-.*", "[Ll]inksys\\d*(_5GHz)?", "(ORBI|Orbi)\\d+", "TMOBILE-[A-Za-z0-9]{4}(-5G)?", "Starlink",
+  "ASUS(_[A-F0-9]{2})?(_5G)?", "MOTO[A-F0-9]{4}(-5G)?", "(SETUP|Setup)-[A-F0-9]{4}", "WiFi-[A-F0-9]{4}(-5G)?",
+].join("|") + ")$");
+const journal = (() => {
+  const box = document.getElementById("journal"), list = document.getElementById("j-list");
+  const sum = document.getElementById("j-sum"), note = document.getElementById("j-note");
+  const filter = document.getElementById("j-filter"), plain = document.getElementById("j-plain");
+  const LIMIT = 80, EVERY_MS = 150;
+  let names = [], lower = [], dflt = null, first = null, isNew = null, cols = null, idx = 0, upto = 0, on = true;
+  let count, fresh, distinct = 0, heard = 0, rows = new Map(), drawn = new Map(), timer = 0, lastRender = 0;
+  function reset() {
+    count = new Uint32Array(names.length); fresh = new Uint32Array(names.length);
+    distinct = heard = upto = 0; drawn = new Map();
+  }
+  // Tally from where the last update stopped; scrubbing back starts over.
+  function tally() {
+    if (idx < upto) reset();
+    for (let i = upto; i < idx; i++) {
+      const n = cols.s[i];
+      if (n < 0) continue;
+      if (!count[n]++) distinct++;
+      fresh[n] += cols.n[i]; heard++;
+    }
+    upto = idx;
+  }
+  function row(n) {
+    let li = rows.get(n);
+    if (!li) {
+      li = document.createElement("li");
+      const nm = document.createElement("span"), ct = document.createElement("span");
+      nm.className = "nm"; ct.className = "ct"; nm.textContent = names[n];
+      li.append(nm, ct); if (names[n] === "(no SSID)") li.classList.add("hid");
+      rows.set(n, li);
+    }
+    return li;
+  }
+  function render() {
+    timer = 0; lastRender = performance.now();
+    if (!cols) return;
+    tally();
+    sum.textContent = `${num(distinct)} name${distinct === 1 ? "" : "s"} · ${num(heard)} network${heard === 1 ? "" : "s"}`;
+    if (!on) { list.replaceChildren(); note.textContent = "Wi-Fi is hidden by the type filter."; return; }
+    // Walk back from the cursor: each name's first appearance is when it was
+    // last heard, so the newest come first and stop the walk early.
+    const q = filter.value.trim().toLowerCase(), hide = plain.checked, seen = new Uint8Array(names.length), out = [];
+    for (let i = idx - 1; i >= 0 && out.length < LIMIT; i--) {
+      const n = cols.s[i];
+      if (n < 0 || seen[n]) continue;
+      seen[n] = 1;
+      if (hide && dflt[n]) continue;
+      if (q && !lower[n].includes(q)) continue;
+      out.push(n);
+    }
+    const next = new Map();
+    for (const n of out) {
+      const li = row(n), c = count[n];
+      li.lastChild.textContent = `×${num(c)}`;
+      li.classList.toggle("new", isNew(n));
+      li.title = `${num(c)} network${c === 1 ? "" : "s"}${fresh[n] ? `, ${num(fresh[n])} of them new to you` : ""}`;
+      if (drawn.has(n) && drawn.get(n) < c) { li.classList.remove("bump"); void li.offsetWidth; li.classList.add("bump"); }
+      next.set(n, c);
+    }
+    drawn = next;
+    list.replaceChildren(...out.map(row));
+    note.textContent = !out.length ? (idx ? "No names match." : "Nothing heard yet.")
+      : out.length === LIMIT ? `The ${LIMIT} heard most recently.` : "";
+  }
+  function schedule() {
+    if (timer) return;
+    timer = setTimeout(render, Math.max(0, EVERY_MS - (performance.now() - lastRender)));
+  }
+  filter.addEventListener("input", () => { drawn = new Map(); render(); });
+  plain.addEventListener("change", () => { drawn = new Map(); render(); });
+  return {
+    start(table) {
+      names = table; lower = names.map(n => n.toLowerCase());
+      dflt = Uint8Array.from(names, n => DEFAULT_NAME.test(n));
+      // The oldest drive (the highest index: drives are newest first) that heard each name.
+      first = new Int32Array(names.length).fill(-1);
+      data.points.forEach((p, i) => { for (const n of p.s || []) if (n >= 0 && first[n] < i) first[n] = i; });
+      box.hidden = !names.length;
+    },
+    // members: the drives this replay covers (one, or a trip's).
+    load(c, members) {
+      const mine = new Set(members); isNew = n => mine.has(first[n]);
+      cols = c.s ? c : null; rows = new Map(); idx = 0; reset(); list.replaceChildren(); render(); },
+    at(i) { idx = i; schedule(); },
+    wifi(shown) { on = shown; drawn = new Map(); render(); },
+  };
+})();
 
 // The replay ------------------------------------------------------------------
 const replay = (() => {
@@ -288,6 +429,7 @@ const replay = (() => {
     }
     document.getElementById("r-trip").textContent = line;
     if (tl.head) { const hx = tl.at(); tl.head.attr("x1", hx).attr("x2", hx); }
+    journal.at(idx);
     s.scale();
   }
   // The wall-clock time at the cursor, or how long the stop it's in was.
@@ -416,6 +558,7 @@ const replay = (() => {
       duration = Math.max(60, d3.max(cols.t) || 60);
     }
     cursor = 0; painted = 0; tl.head = null;
+    journal.load(cols, isTrip() ? item.d.drives : [+i]);
     inset.hidden = followBtn.hidden = !isTrip();
     if (isTrip()) {
       s.frame(1500, tk.X[0], tk.Y[0]); follow(true);  // a street-level window that rides with the car
@@ -432,6 +575,7 @@ const replay = (() => {
     box.innerHTML = KIND_LABEL.map((l, i) => `<label><input type="checkbox" data-kind="${i}" checked><i style="background:${KIND_COLOUR[i]}"></i>${l}</label>`).join("");
     box.addEventListener("change", e => {
       shown[+e.target.dataset.kind] = e.target.checked;
+      if (+e.target.dataset.kind === 0) journal.wifi(e.target.checked);
       painted = 0; timeline(); draw();
     });
   }
@@ -466,6 +610,7 @@ const replay = (() => {
   if (!data.drives.length) { msg.textContent = "No drives yet: they appear once WiGLE has processed an upload."; return; }
   msg.remove();
   ghost = data.ghost;
+  journal.start(data.names || []);
   const trips = (data.trips || []).length, local = data.drives.filter(d => d.trip == null).length;
   document.querySelector("#sub").textContent =
     `${local} drive${local === 1 ? "" : "s"}, ${trips} trip${trips === 1 ? "" : "s"}, ${num(d3.sum(data.drives, d => d.contacts))} sightings, streets from ${data.ghost_drives} older drives`;

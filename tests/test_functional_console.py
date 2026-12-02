@@ -17,7 +17,7 @@ import pytest
 import structlog
 
 KML = (
-    "<kml><Document><Placemark><name>SecretNet</name><description>Network ID: AA:BB:CC:DD:EE:FF"
+    "<kml><Document><Placemark><name>Corner Cafe</name><description>Network ID: AA:BB:CC:DD:EE:FF"
     "&lt;br/&gt;Time: 2026-10-09T21:15:02.000-04:00&lt;br/&gt;Type: WIFI</description>"
     "<Point><coordinates>-75.0,40.0</coordinates></Point></Placemark></Document></kml>"
 )
@@ -113,12 +113,13 @@ def test_health_and_readiness(client):
     assert wait_for(lambda: client.get("/ready").status_code == 200), "never became ready"
 
 
-def test_atlas_api_has_the_drive_and_no_names(client):
+def test_atlas_api_has_the_drive_and_its_wifi_names_but_no_ids(client):
     assert wait_for(lambda: client.get("/api/atlas").get_json()["drives"])
     snap = client.get("/api/atlas").get_json()
     assert [(d["date"], d["contacts"], d["new"]) for d in snap["drives"]] == [("2026-10-09", 1, 1)]
     body = client.get("/api/atlas").get_data(as_text=True)
-    assert "SecretNet" not in body and "AA:BB" not in body
+    assert snap["names"] == ["Corner Cafe"] and snap["points"][0]["s"] == [0]
+    assert "AA:BB" not in body
 
 
 def test_the_replay_is_served_on_its_own_name_with_d3_from_here(client):
