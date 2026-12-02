@@ -38,8 +38,8 @@ from __future__ import annotations
 
 import gzip
 import hashlib
-import itertools
 import html
+import itertools
 import json
 import math
 import os
@@ -52,8 +52,8 @@ from collections import Counter
 from datetime import datetime
 from typing import Any
 
-import requests
 import brick_observe
+import requests
 
 import console_metrics
 from wigle_client import WIGLE_API_URL
@@ -120,10 +120,11 @@ def parse_kml(text: str) -> list[tuple[float, float, float, str, int, str]]:
         except ValueError:
             continue
         key = _key(netid.group(1)) if netid else _key(f"{lat:.5f},{lon:.5f}")
-        kind = (kind.group(1) if kind else "wifi").lower()
-        name = _NAME.search(body) if kind == "wifi" else None
-        name = sys.intern(html.unescape(name.group(1)).strip()) if name else ""
-        out.append((round(lat, 5), round(lon, 5), when, kind, key, name))
+        kind_name = (kind.group(1) if kind else "wifi").lower()
+        name = ""
+        if kind_name == "wifi" and (m := _NAME.search(body)):
+            name = sys.intern(html.unescape(m.group(1)).strip())
+        out.append((round(lat, 5), round(lon, 5), when, kind_name, key, name))
     return out
 
 
