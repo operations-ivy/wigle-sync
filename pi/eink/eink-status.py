@@ -209,17 +209,15 @@ def source_errors(sources: dict[str, str]) -> list[str]:
     from WIFI_BANDS shows by its name."""
     bt, wifi = [], {}
     for name, state in sorted(sources.items()):
-        if source_label(name) == "bt":
-            bt.append(f"BT {state.upper()}")
-        else:
+        if source_label(name) != "bt":
             wifi[name] = state
+        elif state != "ok":
+            bt.append(f"BT {state.upper()}")
     if len(wifi) == 1:
         names = {name: "WIFI" for name in wifi}
     else:
         names = {name: WIFI_BANDS.get(name, name) for name in wifi}
-    return [e for e in bt if not e.endswith(" OK")] + [
-        f"{names[name]} {state.upper()}" for name, state in wifi.items() if state != "ok"
-    ]
+    return bt + [f"{names[name]} {state.upper()}" for name, state in wifi.items() if state != "ok"]
 
 
 def low_battery(s: Status) -> bool:
@@ -346,7 +344,14 @@ def screen(s: Status, name: str, face: Emotion | None = None) -> Screen:
 
 
 def off_screen(
-    last: Screen | None, name: str, reason: str | None, stopping: bool, crashed: bool, now: datetime, synced: bool
+    last: Screen | None,
+    name: str,
+    *,
+    reason: str | None,
+    stopping: bool,
+    crashed: bool,
+    now: datetime,
+    synced: bool,
 ) -> Screen:
     """The last screen, left on the panel while the Pi is off: the last
     readings, and why it stopped. `reason` is pisugar-watch's (a low
@@ -373,15 +378,18 @@ def error_screen(last: Screen | None, name: str, error: Exception, now: datetime
     return dataclasses.replace(base, face="debug", status=status, clock=clock_text(now, synced))
 
 
-def status_screen(get_status: Callable[[], Status], name: str, last: Screen | None, log) -> Screen:
-    """This poll's screen: an error screen (debug) when collecting fails, so
-    the mascot stays and the loop keeps going."""
+def status_screen(
+    get_status: Callable[[], Status], name: str, last: Screen | None, log, face: Emotion | None = None
+) -> Screen:
+    """This poll's screen, with `face` if given (awake): an error screen
+    (debug) when collecting fails, so the mascot stays and the loop keeps
+    going."""
     try:
         status = get_status()
     except Exception as e:  # anything: the display must outlive it
         log.exception("collect failed")
         return error_screen(last, name, e, datetime.now(), chrony_synced())
-    return screen(status, name)
+    return screen(status, name, face)
 
 
 @dataclass
@@ -572,7 +580,7 @@ def font(size: int, bold: bool = False):
     """pwnagotchi's font, DejaVu Sans Mono, at a size."""
     from PIL import ImageFont
 
-    return ImageFont.truetype(f"{FONT_DIR}/DejaVuSansMono{'-Bold' if bold else ''}.ttf", size)
+    return ImageFont.truetype(Path(FONT_DIR) / f"DejaVuSansMono{'-Bold' if bold else ''}.ttf", size)
 
 
 def labeled(pen, xy: tuple[int, int], label: str, value: str) -> None:
@@ -657,11 +665,10 @@ def main() -> None:
     crashed, first, last = False, True, None
     try:
         while not stop.is_set():
-            sc = status_screen(lambda: collect(credentials(creds)), name, last, log)
             # The mascot wakes up with the display: the first good screen is
             # awake (an error screen keeps its debug, and the next one wakes).
-            if first and sc.face != "debug":
-                sc, first = dataclasses.replace(sc, face="awake", status=f"Hi, I'm {name}! Starting ..."), False
+            sc = status_screen(lambda: collect(credentials(creds)), name, last, log, "awake" if first else None)
+            first = first and sc.face == "debug"
             now = time.monotonic()
             if kind := policy.decide(sc, now):
                 image = draw(sc, config["rotate"])
@@ -680,7 +687,15 @@ def main() -> None:
             reason = (STATE_DIR / "shutdown-reason").read_text().strip()
         except OSError:
             reason = None
-        final = off_screen(last, name, reason, shutting_down(), crashed, datetime.now(), chrony_synced())
+        final = off_screen(
+            last,
+            name,
+            reason=reason,
+            stopping=shutting_down(),
+            crashed=crashed,
+            now=datetime.now(),
+            synced=chrony_synced(),
+        )
         panel.full(draw(final, config["rotate"]))
         panel.sleep()
         log.info("stopped", reason=reason, crashed=crashed)

@@ -245,13 +245,13 @@ def test_battery_state_file(tmp_path):
 )
 def test_the_last_screen_says_why(reason, stopping, crashed, face, said):
     last = eink.screen(driving(), NAME)
-    sc = eink.off_screen(last, NAME, reason, stopping, crashed, NOON, True)
+    sc = eink.off_screen(last, NAME, reason=reason, stopping=stopping, crashed=crashed, now=NOON, synced=True)
     assert (sc.face, sc.status, sc.mode) == (face, said, "OFF")
     assert (sc.aps, sc.sats) == (last.aps, last.sats)  # the last readings stay
 
 
 def test_the_last_screen_without_a_first_one():
-    sc = eink.off_screen(None, NAME, None, True, False, NOON, False)
+    sc = eink.off_screen(None, NAME, reason=None, stopping=True, crashed=False, now=NOON, synced=False)
     assert (sc.name, sc.face, sc.mode, sc.clock) == (NAME, "sleep", "OFF", "12:34?")
 
 
@@ -279,6 +279,11 @@ def test_a_collect_error_shows_debug_and_keeps_the_last_readings():
 
 def test_a_good_poll_shows_the_status_and_its_mood():
     assert eink.status_screen(driving, NAME, None, FakeLog()) == eink.screen(driving(), NAME)
+
+
+def test_the_first_poll_wakes_up():
+    sc = eink.status_screen(driving, NAME, None, FakeLog(), "awake")
+    assert (sc.face, sc.status) == ("awake", "Hi, I'm scootypuffsr! Starting ...")
 
 
 @pytest.fixture
@@ -345,7 +350,7 @@ def test_config_rejects_an_unknown_panel(tmp_path):
 
 
 def test_example_config_loads():
-    example = Path(__file__).resolve().parent.parent / "pi" / "handheld.example.yaml"
+    example = PI / "handheld.example.yaml"
     assert eink.load_config(example)["model"] == "epd2in13_V4"
 
 
