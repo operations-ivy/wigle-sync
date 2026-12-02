@@ -262,8 +262,10 @@ it). On brick69's Pi 3B+ the profile is `default` and nothing below runs.
   in the last minute, and all this Kismet run), the clock, and `UP` (uptime).
   The hostname with pwnagotchi's `>`, the face, and the status beside it
   saying what the face means and anything wrong with what wardriving needs
-  (Kismet down away from home, a capture source in error or off, a low
-  battery). The friend row is Bluetooth, with pwnagotchi's signal bars. Bottom
+  (Kismet down, a capture source in error, off, or missing: in Kismet's
+  config but not reported, a radio unplugged; a low battery). At home only
+  the battery counts: there it syncs, often without its USB hub, so the face
+  is upload or sleep. The friend row is Bluetooth, with pwnagotchi's signal bars. Bottom
   bar: `SAT` (satellites in the fix, and seen, in `PWND`'s place), `BAT`
   (the PiSugar, `+` charging), and the mode, `WARD` or `HOME`. One face per
   meaning (the wait for a fix reads left to right; broken, sad, demotivated,

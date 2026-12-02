@@ -27,6 +27,7 @@ DRIVING = eink.Status(
     seen=14,
     kismet_up=True,
     sources={"usb_bt": "ok", "wlan_mon0": "ok", "wlan_mon1": "ok"},
+    configured=("wlan_mon0", "wlan_mon1", "usb_bt"),
     recent={"wifi": 247, "bluetooth": 31},
     totals={"wifi": 12045, "bluetooth": 412},
     battery_percent=78.4,
@@ -78,7 +79,7 @@ def test_unknowns():
 @pytest.mark.parametrize(
     "changes, said",
     [
-        ({"sources": {}}, "Something's wrong: NO SOURCES ..."),
+        ({"sources": {}, "configured": ()}, "Something's wrong: NO SOURCES ..."),
         (
             {"sources": {"usb_bt": "ERR", "wlan_mon0": "off", "wlan_mon1": "ok"}},
             "Something's wrong: BT ERR, 5G OFF ...",
@@ -122,6 +123,49 @@ def test_the_first_screen_says_hi():
 )
 def test_source_errors_name_wifi_radios_by_band(sources, shown):
     assert eink.source_errors(sources) == shown
+
+
+NO_HUB = {"gps_mode": 0, "sources": {"usb_bt": "ok"}, "recent": {"wifi": 0, "bluetooth": 20}}
+
+
+@pytest.mark.parametrize("kismet_up", [True, False])
+def test_at_home_without_the_hub_nothing_is_wrong(kismet_up):
+    at_home = driving(home=True, kismet_up=kismet_up, **NO_HUB)
+    assert eink.errors(at_home) == []
+    assert eink.emotion(at_home) == "upload"
+    assert eink.emotion(dataclasses.replace(at_home, to_send=0)) == "sleep"
+
+
+def test_at_home_a_low_battery_still_counts():
+    low = driving(home=True, battery_percent=10.0, **NO_HUB)
+    assert (eink.errors(low), eink.emotion(low)) == (["BATT 10%"], "demotivated")
+
+
+@pytest.mark.parametrize(
+    "sources, shown",
+    [
+        ({"usb_bt": "ok"}, ["5G MISSING", "2G MISSING"]),
+        ({"usb_bt": "ok", "wlan_mon0": "ok"}, ["2G MISSING"]),
+        ({"wlan_mon0": "ok", "wlan_mon1": "ERR"}, ["BT MISSING", "2G ERR"]),
+        ({}, ["BT MISSING", "5G MISSING", "2G MISSING"]),
+    ],
+)
+def test_a_configured_source_kismet_doesnt_report_is_missing_away_from_home(sources, shown):
+    away = driving(sources=sources)
+    assert eink.errors(away) == shown
+    assert eink.emotion(away) == "broken"
+    assert eink.screen(away, NAME).status == f"Something's wrong: {', '.join(shown)} ..."
+
+
+def test_with_one_radio_a_missing_one_is_wifi():
+    assert eink.errors(driving(sources={"usb_bt": "ok"}, configured=("wlan_mon0", "usb_bt"))) == ["WIFI MISSING"]
+
+
+def test_configured_sources(tmp_path):
+    site, wifi = tmp_path / "kismet_site.conf", tmp_path / "kismet_wifi.conf"
+    site.write_text("# a comment\nsource_hop=true\ngps=gpsd:host=localhost\nsource=hci0:name=usb_bt\n")
+    wifi.write_text("source=wlan_mon0:band5ghz=true\nsource=wlan_mon1:band24ghz=true,name=two\nsource=wlan_mon2:hop\n")
+    assert eink.configured_sources((site, wifi, tmp_path / "missing")) == ("usb_bt", "wlan_mon0", "two", "wlan_mon2")
 
 
 def test_kismet_stopped_is_an_error_only_away_from_home():
@@ -176,6 +220,7 @@ def test_source_state_and_label():
         ({"gps_mode": 2}, "look_r_happy"),
         ({"gps_mode": 0}, "lonely"),
         ({"home": True, "kismet_up": False, "sources": {}, "to_send": 0}, "sleep"),
+        ({"home": True, "gps_mode": 0, "sources": {"usb_bt": "ok"}}, "upload"),
         ({"home": None, "kismet_up": False, "sources": {}}, "sleep"),
         ({"home": True, "kismet_up": False, "sources": {}}, "upload"),
         ({"home": True, "kismet_up": False, "sources": {}, "now": NOON + timedelta(minutes=11)}, "upload"),
