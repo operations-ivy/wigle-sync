@@ -56,7 +56,6 @@ done
 : > "$LIB/waveshare_epd/__init__.py"
 
 install -m 644 "$SRC/eink-status.py" "$SRC/eink_art.py" "$SRC/../handheld_common.py" "$LIB/"
-rm -rf "$LIB/fonts"  # VT323, until the screen became pwnagotchi's (2026-12-01)
 install -m 644 "$SRC/eink-status.service" /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable eink-status.service
@@ -66,3 +65,6 @@ if [[ -e /dev/spidev0.0 ]]; then
 else
     echo "eink: eink-status starts after a reboot (SPI)"
 fi
+# VT323, until the screen became pwnagotchi's (2026-12-01). Removed only
+# after the restart: the old eink-status draws its last screen with it.
+rm -rf "$LIB/fonts"
