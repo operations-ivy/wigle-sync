@@ -125,14 +125,19 @@ def test_source_errors_name_wifi_radios_by_band(sources, shown):
     assert eink.source_errors(sources) == shown
 
 
-def test_at_home_only_the_battery_counts():
-    no_hub = {"gps_mode": 0, "sources": {"usb_bt": "ok"}, "recent": {"wifi": 0, "bluetooth": 20}}
-    for kismet_up in (True, False):
-        at_home = driving(home=True, kismet_up=kismet_up, **no_hub)
-        assert eink.errors(at_home) == []
-        assert eink.emotion(at_home) == "upload"
-        assert eink.emotion(dataclasses.replace(at_home, to_send=0)) == "sleep"
-    low = driving(home=True, battery_percent=10.0, **no_hub)
+NO_HUB = {"gps_mode": 0, "sources": {"usb_bt": "ok"}, "recent": {"wifi": 0, "bluetooth": 20}}
+
+
+@pytest.mark.parametrize("kismet_up", [True, False])
+def test_at_home_without_the_hub_nothing_is_wrong(kismet_up):
+    at_home = driving(home=True, kismet_up=kismet_up, **NO_HUB)
+    assert eink.errors(at_home) == []
+    assert eink.emotion(at_home) == "upload"
+    assert eink.emotion(dataclasses.replace(at_home, to_send=0)) == "sleep"
+
+
+def test_at_home_a_low_battery_still_counts():
+    low = driving(home=True, battery_percent=10.0, **NO_HUB)
     assert (eink.errors(low), eink.emotion(low)) == (["BATT 10%"], "demotivated")
 
 
@@ -159,7 +164,7 @@ def test_with_one_radio_a_missing_one_is_wifi():
 def test_configured_sources(tmp_path):
     site, wifi = tmp_path / "kismet_site.conf", tmp_path / "kismet_wifi.conf"
     site.write_text("# a comment\nsource_hop=true\ngps=gpsd:host=localhost\nsource=hci0:name=usb_bt\n")
-    wifi.write_text("source=wlan_mon0:band5ghz=true\nsource=wlan_mon1:band24ghz=true,name=two\nsource=wlan_mon2\n")
+    wifi.write_text("source=wlan_mon0:band5ghz=true\nsource=wlan_mon1:band24ghz=true,name=two\nsource=wlan_mon2:hop\n")
     assert eink.configured_sources((site, wifi, tmp_path / "missing")) == ("usb_bt", "wlan_mon0", "two", "wlan_mon2")
 
 

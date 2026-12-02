@@ -234,14 +234,14 @@ def configured_sources(paths: tuple[Path, ...] = KISMET_CONFS) -> tuple[str, ...
     for path in paths:
         try:
             lines = path.read_text().splitlines()
-        except OSError:
-            continue
+        except FileNotFoundError:
+            continue  # not installed (a Pi without Kismet's config yet): no sources from it
         for line in lines:
             key, sep, value = line.strip().partition("=")
             if key != "source" or not sep:
                 continue
             interface, _, options = value.partition(":")
-            named = dict(opt.partition("=")[::2] for opt in options.split(",") if opt)
+            named = dict(opt.split("=", 1) for opt in options.split(",") if "=" in opt)
             names.append(named.get("name") or interface)
     return tuple(names)
 
@@ -249,7 +249,7 @@ def configured_sources(paths: tuple[Path, ...] = KISMET_CONFS) -> tuple[str, ...
 def capture_sources(s: Status) -> dict[str, str]:
     """Kismet's sources with each configured one it doesn't report as
     missing: a radio unplugged (the USB hub left at home) or never found."""
-    return {**{name: "missing" for name in s.configured}, **s.sources}
+    return dict.fromkeys(s.configured, "missing") | s.sources
 
 
 def low_battery(s: Status) -> bool:
