@@ -24,15 +24,17 @@ meaning:
   2026-11-20), picked by emotion(). The wait for a fix reads left to right:
   (☉_☉ ) no satellites seen yet, ( ⚆_⚆) some seen, ( ◕‿◕) a 2D fix, then
   cool with a 3D fix (excited when it hears a lot). lonely: gpsd not
-  answering. broken: a source down. sad: Kismet down away from home.
-  demotivated: a low battery. At home with Kismet stopped: sleep, or
-  upload while sessions wait to go. awake: the first screen. debug: an
+  answering. broken: a source down or missing. sad: Kismet down away from
+  home. demotivated: a low battery. At home, whatever Kismet, the GPS and
+  the radios are doing: sleep, or upload while sessions wait to go. awake: the first screen. debug: an
   error reading Kismet, gpsd or the battery.
 - The status (pwnagotchi's voice): what the face means, in words, and
-  anything wrong with what wardriving needs: Kismet down away from home
-  (at home it stops 15 minutes after joining the Wi-Fi), no capture
-  sources, a source in error or off (BT, WIFI; two Wi-Fi radios by band,
-  2G and 5G), a low battery.
+  anything wrong with what wardriving needs: Kismet down, no capture
+  sources, a source in error, off, or missing (configured in Kismet but
+  not reported: a radio unplugged; BT, WIFI; two Wi-Fi radios by band, 2G
+  and 5G), a low battery. At home only the battery counts (the user,
+  2026-12-01): it's there to sync, often without its USB hub, and Kismet
+  stops 15 minutes after joining the Wi-Fi.
 - The friend row: Bluetooth, with pwnagotchi's signal bars for how many
   are near (heard in the last minute, all this Kismet run).
 - SAT (pwnagotchi's PWND): satellites in the fix (seen). BAT: the
@@ -93,6 +95,9 @@ KISMET = "http://127.0.0.1:2501"
 WIFI_BANDS = {"wlan_mon0": "5G", "wlan_mon1": "2G"}  # WIFI_SPLIT's radios, by band
 # Where Kismet logs and wigle-sync collects (its PI_REMOTE_DIR, PI_ARCHIVE_DIR).
 CAPTURE_DIR = Path(os.environ.get("KISMET_LOG_DIR", "/var/log/kismet"))
+# Kismet's capture sources as configured: Bluetooth in kismet_site.conf, the
+# one or two Wi-Fi radios in the kismet_wifi.conf it includes (bootstrap.sh).
+KISMET_CONFS = (Path("/etc/kismet/kismet_site.conf"), Path("/etc/kismet/kismet_wifi.conf"))
 LOW_BATTERY = 20  # percent: the mascot is demotivated at or under this, not charging
 EXCITED = 400  # devices heard in the last minute: cool to excited (brick69: median 251, max 601)
 RECENT = 60  # seconds: "heard in the last minute", as pi-metrics counts it
@@ -146,6 +151,7 @@ class Status:
     seen: int = 0  # in view, used or not
     kismet_up: bool = False
     sources: dict[str, str] = field(default_factory=dict)  # name: ok, ERR, off
+    configured: tuple[str, ...] = ()  # the sources Kismet is set to capture from
     recent: dict[str, int] | None = None  # wifi, bluetooth: heard in the last minute
     totals: dict[str, int] | None = None  # wifi, bluetooth: all this Kismet run
     battery_percent: float | None = None
@@ -220,37 +226,69 @@ def source_errors(sources: dict[str, str]) -> list[str]:
     return bt + [f"{names[name]} {state.upper()}" for name, state in wifi.items() if state != "ok"]
 
 
+def configured_sources(paths: tuple[Path, ...] = KISMET_CONFS) -> tuple[str, ...]:
+    """The names of Kismet's configured sources, as it reports them: a
+    source line's name= option, else its interface (source=hci0:name=usb_bt
+    is usb_bt; source=wlan_mon0:band5ghz=true is wlan_mon0)."""
+    names = []
+    for path in paths:
+        try:
+            lines = path.read_text().splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            key, sep, value = line.strip().partition("=")
+            if key != "source" or not sep:
+                continue
+            interface, _, options = value.partition(":")
+            named = dict(opt.partition("=")[::2] for opt in options.split(",") if opt)
+            names.append(named.get("name") or interface)
+    return tuple(names)
+
+
+def capture_sources(s: Status) -> dict[str, str]:
+    """Kismet's sources with each configured one it doesn't report as
+    missing: a radio unplugged (the USB hub left at home) or never found."""
+    return {**{name: "missing" for name in s.configured}, **s.sources}
+
+
 def low_battery(s: Status) -> bool:
     return s.battery_percent is not None and s.battery_percent <= LOW_BATTERY and not s.charging
 
 
 def errors(s: Status) -> list[str]:
-    """What's wrong with what wardriving needs, the battery first. Kismet
-    stopped at home is how it should be, so it isn't one."""
+    """What's wrong with what wardriving needs, the battery first. At home
+    only the battery counts (the user, 2026-12-01: at home it syncs, often
+    without its USB hub, and Kismet stops there anyway)."""
     found = []
     if low_battery(s):
         found.append(f"BATT {s.battery_percent:.0f}%")
+    if s.home is True:
+        return found
+    sources = capture_sources(s)
     if not s.kismet_up:
-        if s.home is not True:
-            found.append("KISMET DOWN")
-    elif not s.sources:
+        found.append("KISMET DOWN")
+    elif not sources:
         found.append("NO SOURCES")
     else:
-        found += source_errors(s.sources)
+        found += source_errors(sources)
     return found
 
 
 def emotion(s: Status) -> Emotion:
     """The mascot's emotion, one face per meaning, from the worst thing up.
-    The wait for a fix: look_l with no satellites seen, look_r with some,
-    look_r_happy with a 2D fix, cool (or excited) with a 3D one."""
+    At home it syncs, so the face is upload or sleep whatever Kismet, the
+    GPS and the radios are doing. The wait for a fix: look_l with no
+    satellites seen, look_r with some, look_r_happy with a 2D fix, cool (or
+    excited) with a 3D one."""
     if low_battery(s):
         return "demotivated"
+    if s.home is True:
+        return "upload" if s.to_send else "sleep"
     if not s.kismet_up:
-        if s.home is False:
-            return "sad"
-        return "upload" if s.home and s.to_send else "sleep"
-    if not s.sources or any(state != "ok" for state in s.sources.values()):
+        return "sad" if s.home is False else "sleep"
+    sources = capture_sources(s)
+    if not sources or any(state != "ok" for state in sources.values()):
         return "broken"
     if s.gps_mode == 3:
         return "excited" if sum((s.recent or {}).values()) >= EXCITED else "cool"
@@ -564,6 +602,7 @@ def collect(login: tuple[str, str] | None) -> Status:
         seen=seen,
         kismet_up=kismet_up,
         sources=sources,
+        configured=configured_sources(),
         recent=recent,
         totals=totals,
         battery_percent=percent,
