@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install the Ragnar key daemon on a Ragnar box (bigragnar). Run with sudo from
 # a copy of pi/ragnarkey:
-#   scp -r pi/ragnarkey ragnar@bigragnar.local:/tmp/ragnarkey
+#   scp -r pi/ragnarkey ragnar@bigragnar.local:/tmp/
 #   ssh -t ragnar@bigragnar.local 'sudo bash /tmp/ragnarkey/setup-ragnar-key.sh'
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)

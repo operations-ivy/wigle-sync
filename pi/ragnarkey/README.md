@@ -35,7 +35,7 @@ Flash the Atom (stock MicroPython already on it) from the laptop:
 
 Install on the Pi:
 
-    scp -r pi/ragnarkey ragnar@bigragnar.local:/tmp/ragnarkey
+    scp -r pi/ragnarkey ragnar@bigragnar.local:/tmp/
     ssh -t ragnar@bigragnar.local 'sudo bash /tmp/ragnarkey/setup-ragnar-key.sh'
 
 Try it from the laptop with the Atom plugged in there:
