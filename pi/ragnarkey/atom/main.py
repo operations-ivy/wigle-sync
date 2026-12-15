@@ -18,7 +18,7 @@ import time
 
 from machine import SPI, Pin, SoftI2C
 
-LINK_TIMEOUT_MS = 5000
+LINK_TIMEOUT_MS = 10000
 PENDING_MS = 8000  # after a press, show "working" until the Pi reports a change
 
 # --- Backlight: an LP5562 LED driver at 0x30 on the internal I2C bus ---------
@@ -78,113 +78,30 @@ def panel_init():
     time.sleep_ms(20)
 
 
-def rect(x, y, w, h, color):
-    if w <= 0 or h <= 0:
-        return
-    x0, y0 = x + OFX, y + OFY
-    x1, y1 = x0 + w - 1, y0 + h - 1
-    _cmd(0x2A, [x0 >> 8, x0 & 0xFF, x1 >> 8, x1 & 0xFF])
-    _cmd(0x2B, [y0 >> 8, y0 & 0xFF, y1 >> 8, y1 & 0xFF])
-    _cmd(0x2C)
-    line = bytes([color >> 8, color & 0xFF]) * w
-    _cs(0)
-    _dc(1)
-    for _ in range(h):
-        _spi.write(line)
-    _cs(1)
-
-
-def rgb(r, g, b):
-    return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)
-
-
-GREEN = rgb(0, 200, 60)
-YELLOW = rgb(255, 200, 0)
-RED = rgb(220, 30, 30)
-GREY = rgb(90, 90, 90)
-INK = rgb(20, 20, 20)
-HORN = rgb(245, 235, 210)
-STEEL = rgb(60, 60, 70)
-
-# --- Ragnar's face -------------------------------------------------------------
-# Big, simple shapes: readable at arm's length in a moving car.
-
-
-def _helmet():
-    rect(28, 14, 72, 14, STEEL)  # helmet band
-    rect(60, 6, 8, 22, STEEL)  # nose guard ridge
-    # horns: stepped blocks curving up and out
-    for i, (dx, dy) in enumerate(((0, 0), (-5, -4), (-9, -8), (-12, -12))):
-        rect(20 + dx, 16 + dy, 10 - i, 8, HORN)
-        rect(98 - dx + i, 16 + dy, 10 - i, 8, HORN)
-
-
-def _eyes_happy():  # ^ ^
-    for cx in (44, 84):
-        rect(cx - 12, 52, 6, 6, INK)
-        rect(cx - 7, 46, 6, 6, INK)
-        rect(cx - 2, 42, 4, 6, INK)
-        rect(cx + 1, 46, 6, 6, INK)
-        rect(cx + 6, 52, 6, 6, INK)
-
-
-def _eyes_open():  # o o
-    for cx in (44, 84):
-        rect(cx - 10, 40, 20, 20, INK)
-        rect(cx - 5, 45, 10, 10, HORN)
-
-
-def _eyes_shut():  # - -
-    for cx in (44, 84):
-        rect(cx - 12, 50, 24, 6, INK)
-
-
-def _eyes_cross():  # x x
-    for cx in (44, 84):
-        for i in range(5):
-            rect(cx - 10 + 4 * i, 40 + 4 * i, 5, 5, INK)
-            rect(cx + 6 - 4 * i, 40 + 4 * i, 5, 5, INK)
-
-
-def _mouth_smile():
-    rect(36, 82, 8, 8, INK)
-    rect(42, 90, 44, 8, INK)
-    rect(84, 82, 8, 8, INK)
-
-
-def _mouth_flat():
-    rect(42, 88, 44, 8, INK)
-
-
-def _mouth_small():
-    rect(54, 90, 20, 6, INK)
-
-
-def _beard(bg):
-    # a braided beard: three short strands under the mouth
-    for x in (46, 60, 74):
-        rect(x, 104, 8, 18, HORN)
-        rect(x + 2, 108, 4, 3, bg)
-        rect(x + 2, 115, 4, 3, bg)
-
-
+# Ragnar's own e-paper frames, rendered on the status color as 128x128 RGB565
+# (faces/*.raw, made by make_faces.py from Ragnar's resources/images).
 FACES = {
-    "G": (GREEN, _eyes_happy, _mouth_smile),
-    "Y": (YELLOW, _eyes_open, _mouth_flat),
-    "R": (RED, _eyes_shut, _mouth_small),
-    "E": (RED, _eyes_cross, _mouth_flat),
-    "-": (GREY, _eyes_cross, _mouth_small),  # no link to the Pi
-    "W": (YELLOW, _eyes_shut, _mouth_flat),  # pressed, waiting for the Pi
+    "G": "G",  # wardriving, GPS fix: goggles, green
+    "Y": "Y",  # starting or no fix: eyes open, yellow
+    "R": "R",  # stopped: smiling, red
+    "E": "E",  # Ragnar's API failed: eyes open, red
+    "-": "N",  # no link to the Pi: grey
+    "W": "W",  # pressed, waiting for the Pi: tongue out, yellow
 }
 
 
 def draw(state):
-    bg, eyes, mouth = FACES[state]
-    rect(0, 0, W, H, bg)
-    _helmet()
-    eyes()
-    mouth()
-    _beard(bg)
+    x0, y0, x1, y1 = OFX, OFY, OFX + W - 1, OFY + H - 1
+    _cmd(0x2A, [x0 >> 8, x0 & 0xFF, x1 >> 8, x1 & 0xFF])
+    _cmd(0x2B, [y0 >> 8, y0 & 0xFF, y1 >> 8, y1 & 0xFF])
+    _cmd(0x2C)
+    buf = bytearray(W * 2 * 8)
+    _cs(0)
+    _dc(1)
+    with open("faces/%s.raw" % FACES[state], "rb") as f:
+        while n := f.readinto(buf):
+            _spi.write(memoryview(buf)[:n])
+    _cs(1)
 
 
 # --- Main loop -----------------------------------------------------------------

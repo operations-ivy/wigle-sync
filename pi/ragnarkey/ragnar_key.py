@@ -3,7 +3,8 @@
 
 Reads "TOGGLE" lines from the Atom's USB serial port and starts or stops
 Ragnar's wardriving through its web API; once a second it sends the Atom
-the state to show ("S G", "S Y", "S R" or "S E"). Reconnects when the Atom
+the state to show ("S G", "S Y", "S R", "S E", or "S W" while a
+start or stop is under way). Reconnects when the Atom
 is unplugged and plugged back in, so systemd can leave it running.
 
 Settings come from the environment (the unit's EnvironmentFile):
@@ -17,6 +18,7 @@ import glob
 import json
 import logging
 import os
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -97,17 +99,21 @@ def open_port(port: str) -> serial.Serial:
 def session(ser: serial.Serial) -> None:
     buf = b""
     next_status = 0.0
+    worker: threading.Thread | None = None
     while True:
         buf += ser.read(64)
         while b"\n" in buf:
             line, buf = buf.split(b"\n", 1)
-            if line.strip() == b"TOGGLE":
-                toggle()
+            if line.strip() == b"TOGGLE" and not (worker and worker.is_alive()):
+                # start can take many seconds; keep the Atom fed meanwhile
+                worker = threading.Thread(target=toggle, name="toggle", daemon=True)
+                worker.start()
                 next_status = 0.0
         if len(buf) > 256:  # REPL chatter or a boot banner, not ours
             buf = b""
         if time.monotonic() >= next_status:
-            face = face_for(api("/api/wardriving/status", timeout=5))
+            busy = worker is not None and worker.is_alive()
+            face = "W" if busy else face_for(api("/api/wardriving/status", timeout=5))
             ser.write(f"S {face}\n".encode())
             next_status = time.monotonic() + STATUS_EVERY_S
 
