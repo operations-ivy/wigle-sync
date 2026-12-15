@@ -16,7 +16,9 @@ import select
 import sys
 import time
 
-from machine import SPI, Pin, SoftI2C
+from machine import Pin
+from machine import SoftI2C
+from machine import SPI
 
 LINK_TIMEOUT_MS = 10000
 PENDING_MS = 8000  # after a press, show "working" until the Pi reports a change

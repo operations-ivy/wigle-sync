@@ -67,6 +67,14 @@ def api(path: str, body: dict | None = None, timeout: float = 10.0) -> dict | No
 
 
 def toggle() -> None:
+    """One press: stop wardriving if it's on, else start it. Runs in a thread."""
+    try:
+        _toggle()
+    except Exception:  # a thread's traceback would vanish; log it, the face recovers
+        log.exception("button: toggle failed")
+
+
+def _toggle() -> None:
     status = api("/api/wardriving/status")
     if status and (status.get("running") or status.get("starting")):
         log.info("button: stopping wardriving: %s", api("/api/wardriving/stop", {}))

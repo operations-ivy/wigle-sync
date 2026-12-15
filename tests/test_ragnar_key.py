@@ -31,11 +31,18 @@ def test_face_for(status, face):
     assert ragnar_key.face_for(status) == face
 
 
+WITH_IFACES = {"interfaces": ["wlan2", "wlan1"]}
+
+
 @pytest.mark.parametrize(
-    "status, calls",
+    "status, calls, started_with",
     [
-        (STOPPED | {"running": True}, ["/api/wardriving/status", "/api/wardriving/stop"]),
-        (STOPPED, ["/api/wardriving/status", "/api/wifidef/interfaces", "/api/config", "/api/wardriving/start"]),
+        (STOPPED | {"running": True}, ["/api/wardriving/status", "/api/wardriving/stop"], []),
+        (
+            STOPPED,
+            ["/api/wardriving/status", "/api/wifidef/interfaces", "/api/config", "/api/wardriving/start"],
+            [WITH_IFACES],
+        ),
         (
             {"enabled": False, "running": False},
             [
@@ -45,13 +52,14 @@ def test_face_for(status, face):
                 "/api/config",
                 "/api/wardriving/start",
             ],
+            [WITH_IFACES],
         ),
     ],
     ids=["running stops", "stopped starts", "disabled enables then starts"],
 )
-def test_toggle(monkeypatch, status, calls):
+def test_toggle(monkeypatch, status, calls, started_with):
     seen = []
-    started_with = []
+    started = []
 
     def fake_api(path, body=None, timeout=10.0):
         seen.append(path)
@@ -60,13 +68,13 @@ def test_toggle(monkeypatch, status, calls):
         if path == "/api/config" and body is None:
             return {"wardriving_interfaces": ["wlan2", "wlan1"]}
         if path.endswith("/start"):
-            started_with.append(body)
+            started.append(body)
         return {"success": True}
 
     monkeypatch.setattr(ragnar_key, "api", fake_api)
     ragnar_key.toggle()
     assert seen == calls
-    assert started_with in ([], [{"interfaces": ["wlan2", "wlan1"]}])
+    assert started == started_with
 
 
 @pytest.mark.parametrize(
