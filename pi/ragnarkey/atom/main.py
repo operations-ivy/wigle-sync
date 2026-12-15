@@ -11,6 +11,11 @@
 #                E  Ragnar's API failed   (red, cross eyes)
 #
 # With no line from the Pi for LINK_TIMEOUT_MS the screen goes grey (no link).
+#
+# To save the battery the backlight runs at BRIGHT (80%) and the screen goes
+# dark IDLE_MS after the last face change or press. A new face wakes it; a
+# press while it is dark only wakes it, so the first press never starts or
+# stops wardriving blind.
 
 import select
 import sys
@@ -22,6 +27,8 @@ from machine import SPI
 
 LINK_TIMEOUT_MS = 10000
 PENDING_MS = 8000  # after a press, show "working" until the Pi reports a change
+IDLE_MS = 15000  # screen goes dark this long after the last change or press
+BRIGHT = 0xCC  # backlight PWM, 80% of full (0xFF): dimmed by no more than 20%
 
 # --- Backlight: an LP5562 LED driver at 0x30 on the internal I2C bus ---------
 _i2c = SoftI2C(scl=Pin(0), sda=Pin(45), freq=400000)
@@ -41,8 +48,12 @@ def backlight_on():
     _bl(0x01, 0x00)
     for reg in (0x05, 0x06, 0x07, 0x0F):  # current
         _bl(reg, 0xFF)
+    backlight(BRIGHT)
+
+
+def backlight(level):
     for reg in (0x02, 0x03, 0x04, 0x0E):  # PWM
-        _bl(reg, 0xFF)
+        _bl(reg, level)
 
 
 # --- Panel: GC9107 driven with a plain ST7789 init ----------------------------
@@ -122,6 +133,8 @@ def main():
     pressed_at = None
     was_down = False
     buf = ""
+    awake_at = time.ticks_ms()
+    dark = False
 
     while True:
         now = time.ticks_ms()
@@ -131,8 +144,10 @@ def main():
         if down and not was_down:
             time.sleep_ms(30)
             if button.value() == 0:
-                sys.stdout.write("TOGGLE\n")
-                pressed_at = now
+                if not dark:  # a press on a dark screen only wakes it
+                    sys.stdout.write("TOGGLE\n")
+                    pressed_at = now
+                awake_at = now
         was_down = down
 
         # lines from the Pi
@@ -160,6 +175,17 @@ def main():
         if want != shown:
             draw(want)
             shown = want
+            awake_at = now
+
+        idle = time.ticks_diff(now, awake_at) > IDLE_MS
+        if idle != dark:
+            if idle:
+                backlight(0)
+                _cmd(0x28)  # display off
+            else:
+                _cmd(0x29)  # display on
+                backlight(BRIGHT)
+            dark = idle
         time.sleep_ms(20)
 
 
