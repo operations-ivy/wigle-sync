@@ -1,0 +1,15 @@
+[Unit]
+Description=Ragnar key: the AtomS3R wardrive button
+After=ragnar.service network.target
+Wants=ragnar.service
+
+[Service]
+EnvironmentFile=-/etc/default/ragnar-key
+ExecStart=/usr/bin/python3 /usr/local/lib/ragnar-key/ragnar_key.py
+Restart=always
+RestartSec=5
+User=ragnar
+Group=dialout
+
+[Install]
+WantedBy=multi-user.target
