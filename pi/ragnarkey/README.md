@@ -13,6 +13,11 @@ state as Ragnar's face:
 | Red, eyes open | Ragnar's API failed |
 | Grey | no link to the Pi for 10 s (daemon not running, or unplugged) |
 
+To save the battery the backlight runs at 80%, and the screen goes dark 15 s
+after the last change or press. A new status wakes it. A press on a dark
+screen only wakes it, so the first press never starts or stops wardriving
+blind.
+
 The pictures are Ragnar's own e-paper frames (`resources/images/status`),
 rendered on the status color by `atom/make_faces.py` into `atom/faces/`.
 
