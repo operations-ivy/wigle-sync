@@ -30,6 +30,7 @@ log = logging.getLogger("ragnar-key")
 RAGNAR_URL = os.environ.get("RAGNAR_URL", "http://127.0.0.1:8000").rstrip("/")
 PORT_GLOB = "/dev/serial/by-id/*Espressif*"
 STATUS_EVERY_S = 1.0
+FAILS_BEFORE_ERROR = 3  # a busy Pi Zero misses the odd status call
 
 
 def face_for(status: dict | None) -> str:
@@ -100,6 +101,8 @@ def session(ser: serial.Serial) -> None:
     buf = b""
     next_status = 0.0
     worker: threading.Thread | None = None
+    fails = 0
+    last_face = "R"
     while True:
         buf += ser.read(64)
         while b"\n" in buf:
@@ -112,8 +115,15 @@ def session(ser: serial.Serial) -> None:
         if len(buf) > 256:  # REPL chatter or a boot banner, not ours
             buf = b""
         if time.monotonic() >= next_status:
-            busy = worker is not None and worker.is_alive()
-            face = "W" if busy else face_for(api("/api/wardriving/status", timeout=5))
+            if worker is not None and worker.is_alive():
+                face = "W"
+            elif (status := api("/api/wardriving/status", timeout=5)) is None:
+                fails += 1
+                face = "E" if fails >= FAILS_BEFORE_ERROR else last_face
+            else:
+                fails = 0
+                face = face_for(status)
+            last_face = face
             ser.write(f"S {face}\n".encode())
             next_status = time.monotonic() + STATUS_EVERY_S
 

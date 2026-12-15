@@ -34,6 +34,9 @@ for state, f in FRAME.items():
     canvas = Image.new("RGB", (128, 128), BG[state])
     canvas.paste(im, ((128 - size[0]) // 2, 128 - size[1] - 2), mask)
     previews.append(canvas)
+    # The Atom sits upside down in bigragnar's case (USB up), so the screen
+    # data is turned 180 degrees; the preview stays upright.
+    canvas = canvas.rotate(180)
     raw = bytearray()
     for r, g, b in canvas.getdata():
         c = ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)
