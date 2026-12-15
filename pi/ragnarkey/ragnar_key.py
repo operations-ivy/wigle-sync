@@ -10,6 +10,8 @@ is unplugged and plugged back in, so systemd can leave it running.
 Settings come from the environment (the unit's EnvironmentFile):
   RAGNAR_URL       Ragnar's web UI, default http://127.0.0.1:8000
   RAGNAR_KEY_PORT  the Atom's port, default the first Espressif by-id link
+  RAGNAR_KEY_RECLAIM  radios a WiFi Defense watch is taken off before a
+                   start, comma separated, default wlan1 (the 5 GHz radio)
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ log = logging.getLogger("ragnar-key")
 
 RAGNAR_URL = os.environ.get("RAGNAR_URL", "http://127.0.0.1:8000").rstrip("/")
 PORT_GLOB = "/dev/serial/by-id/*Espressif*"
+RECLAIM = {i.strip() for i in os.environ.get("RAGNAR_KEY_RECLAIM", "wlan1").split(",") if i.strip()}
 STATUS_EVERY_S = 1.0
 FAILS_BEFORE_ERROR = 3  # a busy Pi Zero misses the odd status call
 
@@ -68,6 +71,7 @@ def toggle() -> None:
     if status and (status.get("running") or status.get("starting")):
         log.info("button: stopping wardriving: %s", api("/api/wardriving/stop", {}))
         return
+    reclaim_radio()
     if status is not None and not status.get("enabled"):
         # /start refuses while wardriving is off in Ragnar's config
         log.info("button: enabling wardriving: %s", api("/api/config", {"wardriving_enabled": True}))
@@ -76,6 +80,22 @@ def toggle() -> None:
     config = api("/api/config") or {}
     body = {"interfaces": ifaces} if (ifaces := config.get("wardriving_interfaces")) else {}
     log.info("button: starting wardriving: %s", api("/api/wardriving/start", body, timeout=30))
+
+
+def reclaim_radio() -> None:
+    """Stop a WiFi Defense watch that holds a radio wardriving needs.
+
+    The watch's monitor vif pins its radio to one channel, and the wardrive
+    engine leaves such a radio alone, so a watch left on wlan1 silently costs
+    the whole drive its 5 GHz. Stopping it hands the radio straight back.
+    """
+    watch = api("/api/wifidef/interfaces") or {}
+    if watch.get("active_monitor") and watch.get("base_iface") in RECLAIM:
+        log.info(
+            "button: stopping the WiFi Defense watch on %s: %s",
+            watch["base_iface"],
+            api("/api/wifidef/monitor", {"action": "disable"}, timeout=30),
+        )
 
 
 def find_port() -> str | None:

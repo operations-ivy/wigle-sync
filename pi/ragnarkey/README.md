@@ -22,7 +22,10 @@ rendered on the status color by `atom/make_faces.py` into `atom/faces/`.
 - `ragnar_key.py`: the Pi end. Reads `TOGGLE` from the Atom, calls Ragnar's
   `/api/wardriving/start|stop` (enabling wardriving first if it's off, and
   sending `wardriving_interfaces` so the 2.4/5 GHz split holds), and sends
-  `S <face>` every second. It finds the Atom by its Espressif
+  `S <face>` every second. Before a start it stops a WiFi Defense watch on
+  `wlan1` (`RAGNAR_KEY_RECLAIM`): the watch's monitor vif pins that radio to
+  one 2.4 GHz channel and the wardrive engine leaves it alone, so a
+  forgotten watch costs the drive all its 5 GHz. A watch on `wlan2` stays. It finds the Atom by its Espressif
   `/dev/serial/by-id` link and holds DTR and RTS low (on the S3 they reset
   the chip). Ragnar's GPS probe and CYD bridge both skip Espressif ports.
 

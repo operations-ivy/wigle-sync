@@ -35,10 +35,16 @@ def test_face_for(status, face):
     "status, calls",
     [
         (STOPPED | {"running": True}, ["/api/wardriving/status", "/api/wardriving/stop"]),
-        (STOPPED, ["/api/wardriving/status", "/api/config", "/api/wardriving/start"]),
+        (STOPPED, ["/api/wardriving/status", "/api/wifidef/interfaces", "/api/config", "/api/wardriving/start"]),
         (
             {"enabled": False, "running": False},
-            ["/api/wardriving/status", "/api/config", "/api/config", "/api/wardriving/start"],
+            [
+                "/api/wardriving/status",
+                "/api/wifidef/interfaces",
+                "/api/config",
+                "/api/config",
+                "/api/wardriving/start",
+            ],
         ),
     ],
     ids=["running stops", "stopped starts", "disabled enables then starts"],
@@ -61,3 +67,30 @@ def test_toggle(monkeypatch, status, calls):
     ragnar_key.toggle()
     assert seen == calls
     assert started_with in ([], [{"interfaces": ["wlan2", "wlan1"]}])
+
+
+@pytest.mark.parametrize(
+    "watch, stopped",
+    [
+        ({"active_monitor": None, "base_iface": None}, False),
+        ({"active_monitor": "ragmon0", "base_iface": "wlan1"}, True),
+        ({"active_monitor": "ragmon0", "base_iface": "wlan2"}, False),
+        (None, False),
+    ],
+    ids=["no watch", "watch on wlan1", "watch on wlan2 kept", "api down"],
+)
+def test_start_reclaims_wlan1(monkeypatch, watch, stopped):
+    posted = []
+
+    def fake_api(path, body=None, timeout=10.0):
+        if path.endswith("/status"):
+            return STOPPED
+        if path == "/api/wifidef/interfaces":
+            return watch
+        if path == "/api/wifidef/monitor":
+            posted.append(body)
+        return {"ok": True}
+
+    monkeypatch.setattr(ragnar_key, "api", fake_api)
+    ragnar_key.toggle()
+    assert posted == ([{"action": "disable"}] if stopped else [])
