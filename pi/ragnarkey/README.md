@@ -6,12 +6,15 @@ state as Ragnar's face:
 
 | Screen | Means |
 | --- | --- |
-| Green, happy | wardriving, GPS fix |
+| Green, Ragnar in goggles | wardriving, GPS fix |
 | Yellow, eyes open | starting, or wardriving without a GPS fix |
-| Yellow, eyes shut | pressed, waiting for Ragnar |
-| Red, asleep | stopped |
-| Red, cross eyes | Ragnar's API failed |
-| Grey | no link to the Pi (daemon not running, or unplugged) |
+| Yellow, tongue out | pressed, start or stop under way |
+| Red, smiling | stopped |
+| Red, eyes open | Ragnar's API failed |
+| Grey | no link to the Pi for 10 s (daemon not running, or unplugged) |
+
+The pictures are Ragnar's own e-paper frames (`resources/images/status`),
+rendered on the status color by `atom/make_faces.py` into `atom/faces/`.
 
 - `atom/main.py`: MicroPython (v1.29, `ESP32_GENERIC_S3`) on the Atom. The
   GC9107 panel is set up by hand with a plain ST7789 init (offset 2,1,
@@ -25,7 +28,7 @@ state as Ragnar's face:
 
 Flash the Atom (stock MicroPython already on it) from the laptop:
 
-    mpremote connect /dev/serial/by-id/usb-Espressif_* fs cp atom/main.py :main.py + reset
+    mpremote connect /dev/serial/by-id/usb-Espressif_* fs mkdir :faces + fs cp atom/faces/*.raw :faces/ + fs cp atom/main.py :main.py + reset
 
 Install on the Pi:
 
