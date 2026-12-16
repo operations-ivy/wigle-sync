@@ -113,7 +113,7 @@
 
   function far() {
     const all = [];
-    for (const [c] of chosen()) c.x.forEach((x, i) => all.push(Math.hypot(x, c.y[i]) / 1000));
+    for (const [c] of chosen()) c.x.forEach((x, i) => all.push(Math.hypot(x, c.y[i]) / 1609.344));  // metres -> miles
     all.sort(d3.ascending);
     const top = d3.quantile(all, .99) || 1, bins = d3.bin().domain([0, top]).thresholds(28)(all.filter(v => v <= top));
     const w = widthOf("alm-far"), h = 200, m = { l: 40, r: 12, t: 8, b: 22 };
@@ -122,8 +122,8 @@
     axes(svg, x, y, w, h, m);
     svg.selectAll(".b").data(bins).join("rect").attr("class", "b").attr("x", b => x(b.x0) + 1).attr("width", b => Math.max(1, x(b.x1) - x(b.x0) - 2))
       .attr("y", b => y(b.length)).attr("height", b => y(0) - y(b.length)).attr("rx", 2).attr("fill", CYAN)
-      .on("mousemove", (e, b) => showTip(`<b>${b.x0}-${b.x1} km</b><br>${num(b.length)} sightings`, e)).on("mouseleave", hideTip);
-    $("alm-far-note").textContent = `${scope()}, km, farthest 1% left off`;
+      .on("mousemove", (e, b) => showTip(`<b>${b.x0}-${b.x1} mi</b><br>${num(b.length)} sightings`, e)).on("mouseleave", hideTip);
+    $("alm-far-note").textContent = `${scope()}, miles, farthest 1% left off`;
   }
 
   function mix() {

@@ -276,6 +276,12 @@ details.panel > summary:focus-visible{ outline:2px solid var(--cyan); outline-of
   }
   function $(id){ return document.getElementById(id); }
   function num(n){ return n == null ? "—" : Number(n).toLocaleString(); }
+  // The APIs give kilometres; shown in miles, or in feet under a tenth of a mile.
+  function miles(km){
+    if (km == null) return "—";
+    var mi = km / 1.609344;
+    return mi >= 0.1 ? Number(mi.toFixed(1)).toLocaleString() + " mi" : Math.round(mi * 5280).toLocaleString() + " ft";
+  }
   function pad(n){ return String(n).padStart(2,"0"); }
   function plural(n, word){ return num(n) + " " + word + (n === 1 ? "" : "s"); }
 
@@ -533,7 +539,7 @@ details.panel > summary:focus-visible{ outline:2px solid var(--cyan); outline-of
     var stats = '<div class="stat-row">' +
       '<div class="stat cy"><div class="n">' + minutes(r.duration_seconds) + '</div><div class="l">Drive</div>' +
         '<div class="sub">' + stamp(r.start) + " – " + stamp(r.end) + '</div></div>' +
-      '<div class="stat"><div class="n">' + num(r.distance_km) + ' km</div><div class="l">Distance</div>' +
+      '<div class="stat"><div class="n">' + miles(r.distance_km) + '</div><div class="l">Distance</div>' +
         '<div class="sub">from the GPS fixes</div></div>' +
       '<div class="stat"><div class="n">' + num(r.devices.wifi + r.devices.ble + r.devices.bt) + '</div><div class="l">Devices</div>' +
         '<div class="sub">' + num(r.devices.wifi) + " wi-fi · " + num(r.devices.ble) + " ble · " + num(r.devices.bt) + " bt</div></div>" +
@@ -634,14 +640,14 @@ details.panel > summary:focus-visible{ outline:2px solid var(--cyan); outline-of
     var c = f.candidates;
     $("fm-meta").textContent = (c.length ? plural(c.length, "candidate") : "clear") + " · checked " + ago(f.at);
     var rules = '<div class="empty">' + num(f.devices) + ' devices on ' + num(f.sightings) + ' sightings · a candidate is heard on ' +
-      f.rules.min_trips + '+ trips, ' + f.rules.min_km + ' km+ apart, over ' + f.rules.home_km + ' km from home</div>';
+      f.rules.min_trips + '+ trips, ' + miles(f.rules.min_km) + '+ apart, over ' + miles(f.rules.home_km) + ' from home</div>';
     if (!c.length) { $("fm-body").innerHTML = rules; return; }
-    $("fm-body").innerHTML = rules + aaTable(["Device", "Kind", "#Trips", "#Spread km", "Last heard", "Where"], c.map(function(x){
+    $("fm-body").innerHTML = rules + aaTable(["Device", "Kind", "#Trips", "#Spread", "Last heard", "Where"], c.map(function(x){
       var where = x.seen.map(function(s){
         return esc(stamp(s.start)) + " " + s.places.map(function(p){ return esc(p[0] + "," + p[1]); }).join(" → ");
       }).join("<br>");
       return '<tr><td>' + esc(x.mac) + (x.name ? '<br>' + esc(x.name) : "") + '</td><td>' + esc(x.kind) + '</td><td class="num">' +
-        num(x.trips) + '</td><td class="num">' + esc(x.spread_km) + '</td><td>' + esc(ago(x.last_seen)) + '</td><td>' + where + '</td></tr>';
+        num(x.trips) + '</td><td class="num">' + esc(miles(x.spread_km)) + '</td><td>' + esc(ago(x.last_seen)) + '</td><td>' + where + '</td></tr>';
     }));
   }
 

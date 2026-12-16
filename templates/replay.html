@@ -144,7 +144,9 @@ const num = d3.format(",");
 const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches;
 let data = null, ghost = [];
 
-function km(m) { return m >= 1000 ? `${+(m / 1000).toFixed(1)} km` : `${Math.round(m)} m`; }
+// Distances are kept in metres and shown in miles, or in feet under a tenth of a mile.
+const M_PER_MI = 1609.344, M_PER_FT = 0.3048;
+function dist(m) { return m >= M_PER_MI / 10 ? `${+(m / M_PER_MI).toFixed(1)} mi` : `${Math.round(m / M_PER_FT)} ft`; }
 const when = d3.timeFormat("%b %-d, %-I:%M %p"), clock = d3.timeFormat("%-I:%M:%S %p");
 const dayClock = d3.timeFormat("%a %b %-d, %-I:%M:%S %p"), day = d3.timeFormat("%b %-d");
 function driveName(d) { return d.start ? when(new Date(d.start * 1000)) : d.date; }
@@ -174,8 +176,9 @@ function stage(id, onDraw) {
   s.mx = px => s.cx + (px - s.w / 2 - s.tx) / (s.fit * s.k);
   s.my = py => s.cy - (py - s.h / 2 - s.ty) / (s.fit * s.k);
   s.scale = () => {
-    const metres = 120 / (s.fit * s.k), nice = d3.tickStep(0, metres, 1);
-    root.querySelector(".scale").innerHTML = `${km(nice)}<div style="width:${nice * s.fit * s.k}px"></div>`;
+    const metres = 120 / (s.fit * s.k), unit = metres >= M_PER_MI / 10 ? M_PER_MI : M_PER_FT;
+    const nice = d3.tickStep(0, metres / unit, 1) * unit;  // a round number of miles or feet, in metres
+    root.querySelector(".scale").innerHTML = `${dist(nice)}<div style="width:${nice * s.fit * s.k}px"></div>`;
   };
   const zoom = d3.zoom().scaleExtent([.02, 60]).on("zoom", e => {
     const src = e.sourceEvent;
@@ -423,8 +426,8 @@ const replay = (() => {
       ...KIND_LABEL.flatMap((l, i) => shown[i] ? [`${num(kinds[i])} ${l}`] : [])].join(" · ");
     let line = "";
     if (trip) {
-      const d = at(tk, tk.D, cursor), lo = d3.bisectLeft(tk.pd, d - 1000);
-      line = `${km(d)} of ${km(tk.D[tk.D.length - 1])} · ${num(tk.ble[idx] - tk.ble[Math.min(lo, idx)])} BLE in the last km`;
+      const d = at(tk, tk.D, cursor), lo = d3.bisectLeft(tk.pd, d - M_PER_MI);
+      line = `${dist(d)} of ${dist(tk.D[tk.D.length - 1])} · ${num(tk.ble[idx] - tk.ble[Math.min(lo, idx)])} BLE in the last mile`;
       drawInset(car);
     }
     document.getElementById("r-trip").textContent = line;
@@ -502,7 +505,8 @@ const replay = (() => {
         });
       });
       svg.append("g").attr("class", "axis").attr("transform", `translate(0,${h - m.b})`)
-        .call(d3.axisBottom(x).ticks(Math.max(3, w / 110)).tickSize(3).tickFormat(d => d ? km(d) : "")).select(".domain").remove();
+        .call(d3.axisBottom(x).tickValues(d3.ticks(0, total / M_PER_MI, Math.max(3, w / 110)).map(v => v * M_PER_MI))
+          .tickSize(3).tickFormat(d => d ? dist(d) : "")).select(".domain").remove();
       for (const stop of item.d.stops) {
         const sx = x(at(tk, tk.D, stop.at));
         svg.append("line").attr("x1", sx).attr("x2", sx).attr("y1", 0).attr("y2", h - m.b)
