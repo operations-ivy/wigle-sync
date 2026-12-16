@@ -29,7 +29,6 @@ import os
 import re
 import sys
 import tempfile
-import urllib.error
 import urllib.request
 from collections.abc import Iterable
 from pathlib import Path
@@ -102,7 +101,7 @@ def to_export(sessions: Iterable[dict], active: str | None, done: set[str]) -> l
 
 def read_state(path: Path) -> set[str]:
     try:
-        return {line.strip() for line in path.read_text().splitlines() if line.strip()}
+        return {session for line in path.read_text().splitlines() if (session := line.strip())}
     except FileNotFoundError:
         return set()
 
@@ -113,9 +112,14 @@ def write_csv(session_id: str, content: bytes, out_dir: Path, tmp_dir: Path) -> 
         raise ValueError(f"session {session_id}: not a WiGLE CSV ({content[:40]!r})")
     target = out_dir / f"Ragnar-{session_id}.wiglecsv"
     with tempfile.NamedTemporaryFile(dir=tmp_dir, delete=False) as tmp:
-        tmp.write(content)
-    os.chmod(tmp.name, 0o644)
-    os.replace(tmp.name, target)
+        tmp_path = Path(tmp.name)
+    try:
+        tmp_path.write_bytes(content)
+        tmp_path.chmod(0o644)
+        tmp_path.replace(target)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)  # the timer retries: leave no orphans behind
+        raise
     return target
 
 
@@ -123,12 +127,12 @@ def run() -> int:
     try:
         status = json.loads(_get("/api/wardriving/status"))
         sessions = json.loads(_get("/api/wardriving/sessions")).get("sessions", [])
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except (OSError, ValueError) as exc:  # URLError is an OSError
         log.warning("Ragnar's API isn't answering, trying next run: %s", exc)
         return 0
     try:
         uploads_were_off = keep_uploads_off()
-    except (urllib.error.URLError, OSError, ValueError, RuntimeError) as exc:
+    except (OSError, ValueError, RuntimeError) as exc:
         log.error("Couldn't check Ragnar's own uploads are off: %s", exc)
         uploads_were_off = False
     STATE.parent.mkdir(parents=True, exist_ok=True)
@@ -138,7 +142,7 @@ def run() -> int:
     for session_id in to_export(sessions, status.get("session_id"), done):
         try:
             target = write_csv(session_id, _get(f"/api/wardriving/export/{session_id}"), OUT_DIR, STATE.parent)
-        except (urllib.error.URLError, OSError, ValueError) as exc:
+        except (OSError, ValueError) as exc:  # URLError is an OSError
             log.error("Couldn't export session %s: %s", session_id, exc)
             failed += 1
             continue

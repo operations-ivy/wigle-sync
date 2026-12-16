@@ -76,7 +76,7 @@ def test_turns_uploads_off_and_says_so(monkeypatch):
         posted.append(path)
         config.update(body)
 
-    monkeypatch.setattr(ragnar_export, "_get", lambda path: ragnar_export.json.dumps(config).encode())
+    monkeypatch.setattr(ragnar_export, "_get", lambda path: json.dumps(config).encode())
     monkeypatch.setattr(ragnar_export, "_post", post)
     assert ragnar_export.keep_uploads_off() is False
     assert posted == ["/api/wardriving/upload-config"]
@@ -89,3 +89,46 @@ def test_an_upload_that_wont_turn_off_is_an_error(monkeypatch):
     monkeypatch.setattr(ragnar_export, "_post", lambda path, body: None)
     with pytest.raises(RuntimeError, match="still on"):
         ragnar_export.keep_uploads_off()
+
+
+def test_a_failed_write_leaves_no_temp_file(tmp_path, monkeypatch):
+    def fail(self, target):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "replace", fail)
+    with pytest.raises(OSError, match="disk full"):
+        ragnar_export.write_csv("x", b"WigleWifi-1.4\n", tmp_path / "missing", tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_run_exports_once_and_keeps_uploads_off(tmp_path, monkeypatch):
+    api = {
+        "/api/wardriving/status": {"session_id": "live"},
+        "/api/wardriving/sessions": {"sessions": [{"session_id": "live"}, {"session_id": "done"}]},
+        "/api/config": ALL_OFF,
+    }
+
+    def get(path):
+        if path.startswith("/api/wardriving/export/"):
+            return b"WigleWifi-1.4\nMAC,SSID\n"
+        return json.dumps(api[path]).encode()
+
+    monkeypatch.setattr(ragnar_export, "_get", get)
+    monkeypatch.setattr(ragnar_export, "OUT_DIR", tmp_path / "out")
+    monkeypatch.setattr(ragnar_export, "STATE", tmp_path / "state" / "exported")
+    assert ragnar_export.run() == 0
+    assert [f.name for f in (tmp_path / "out").iterdir()] == ["Ragnar-done.wiglecsv"]
+    (tmp_path / "out" / "Ragnar-done.wiglecsv").unlink()  # wigle-sync archived it
+    assert ragnar_export.run() == 0
+    assert list((tmp_path / "out").iterdir()) == []
+
+
+def test_run_fails_when_ragnar_had_its_uploads_on(tmp_path, monkeypatch):
+    config = ALL_OFF | {"auto_upload": True}
+    api = {"/api/wardriving/status": {}, "/api/wardriving/sessions": {"sessions": []}}
+    monkeypatch.setattr(ragnar_export, "_get", lambda path: json.dumps(api.get(path, config)).encode())
+    monkeypatch.setattr(ragnar_export, "_post", lambda path, body: config.update(body))
+    monkeypatch.setattr(ragnar_export, "OUT_DIR", tmp_path / "out")
+    monkeypatch.setattr(ragnar_export, "STATE", tmp_path / "state" / "exported")
+    assert ragnar_export.run() == 1
+    assert config["auto_upload"] is False

@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from dataclasses import replace
+from pathlib import Path
 
 import yaml
 from dotenv import load_dotenv
@@ -35,12 +36,11 @@ def load_friendly(path: str | None) -> tuple[frozenset[str], frozenset[str]]:
     than upload without it."""
     if not path:
         return frozenset(), frozenset()
-    with open(path, encoding="utf-8") as f:
-        data = yaml.safe_load(f) or {}
+    data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
     if not isinstance(data, dict):
         raise ValueError(f"{path}: expected a mapping with macs: and ssids:")
-    macs = frozenset(str(m).strip().lower() for m in data.get("macs") or () if str(m).strip())
-    ssids = frozenset(str(s) for s in data.get("ssids") or () if str(s))
+    macs = frozenset(mac.lower() for m in data.get("macs") or () if (mac := str(m).strip()))
+    ssids = frozenset(ssid for s in data.get("ssids") or () if (ssid := str(s)))
     return macs, ssids
 
 
