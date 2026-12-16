@@ -106,19 +106,27 @@ def stationary(path: Path) -> bool:
     )
 
 
-def drop_own_radios(path: Path, own: frozenset[str]) -> int:
-    """Remove the Pi's own radios from a .wiglecsv in place (its phone AP, which
-    travels with it: not a network to put on WiGLE's map). Returns how many
-    rows went. `own` holds lower-case MACs."""
-    if not own or path.suffix != ".wiglecsv":
+def drop_networks(path: Path, macs: frozenset[str], ssids: frozenset[str] = frozenset()) -> int:
+    """Remove rows from a .wiglecsv in place: the Pi's own radios (its phone AP,
+    which travels with it) and the friendly networks, by MAC or exact SSID.
+    Neither belongs on WiGLE's map. Returns how many rows went. `macs` holds
+    lower-case MACs."""
+    if not (macs or ssids) or path.suffix != ".wiglecsv":
         return 0
     # surrogateescape both ways: an SSID that isn't UTF-8 is uploaded byte for byte.
     lines = path.read_text(encoding="utf-8", errors="surrogateescape").splitlines(keepends=True)
     header, rows = lines[:2], lines[2:]
-    keep = [row for row in rows if row.split(",", 1)[0].strip().lower() not in own]
-    dropped = len(rows) - len(keep)
+
+    def keep(row: str) -> bool:
+        fields = next(csv.reader([row]), [])
+        mac = fields[0].strip().lower() if fields else ""
+        ssid = fields[1] if len(fields) > 1 else ""
+        return mac not in macs and ssid not in ssids
+
+    kept = [row for row in rows if keep(row)]
+    dropped = len(rows) - len(kept)
     if dropped:
-        path.write_text("".join(header + keep), encoding="utf-8", errors="surrogateescape")
+        path.write_text("".join(header + kept), encoding="utf-8", errors="surrogateescape")
     return dropped
 
 
@@ -249,9 +257,9 @@ def sync_file(
                 if after_action:
                     log.info(REPORT_EVENT, file=remote_file.name, report=after_action)
 
-        dropped = drop_own_radios(local_path, own_radios)
+        dropped = drop_networks(local_path, own_radios | settings.friendly_macs, settings.friendly_ssids)
         if dropped:
-            log.info("Left the Pi's own radios out of the upload", file=remote_file.name, rows=dropped)
+            log.info("Left own radios and friendly networks out of the upload", file=remote_file.name, rows=dropped)
 
         if watch.available:
             with tracer.start_as_current_span("follows.publish"):

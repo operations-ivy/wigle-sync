@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Creates the SFTP-only `wigle-sync` user on the Pi and grants it access to Kismet's logs.
+# Creates the SFTP-only `wigle-sync` user on the Pi and grants it access to Kismet's logs
+# (or LOG_DIR: setup-ragnar-export.sh passes the Ragnar exports' dir).
 # Idempotent. Run on the Pi as root, with the sync key's public half as the argument:
 #
 #   ssh zaphod@<pi> 'sudo bash -s' < pi/setup-pi-user.sh "$(cat ~/.ssh/wigle_sync_ed25519.pub)"
@@ -11,7 +12,7 @@
 set -euo pipefail
 
 SYNC_USER=wigle-sync
-LOG_DIR=/var/log/kismet
+LOG_DIR="${LOG_DIR:-/var/log/kismet}"  # the Ragnar exporter passes /var/log/wardrive
 PUBKEY="${1:?usage: setup-pi-user.sh '<ssh public key>'}"
 
 if ! id "$SYNC_USER" >/dev/null 2>&1; then

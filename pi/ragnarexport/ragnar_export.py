@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Export Ragnar's finished wardrives as .wiglecsv files for wigle-sync.
+
+Ragnar keeps each wardrive as a SQLite session and makes its WiGLE CSV only
+when its web API is asked. This writes each finished session, once, to
+OUT_DIR as Ragnar-<session id>.wiglecsv, where wigle-sync collects it over
+SFTP like a Kismet log and moves it to OUT_DIR/uploaded once it's sent. The
+sessions already written are listed in STATE, so an archived one is never
+written again. The live session (status's session_id) is left for a later
+run. Run by ragnar-export.timer.
+
+Settings come from the environment (the unit's EnvironmentFile):
+  RAGNAR_URL         Ragnar's web UI, default http://127.0.0.1:8000
+  RAGNAR_EXPORT_DIR  where the .wiglecsv files go, default /var/log/wardrive
+  RAGNAR_EXPORT_STATE  the list of sessions written, default
+                     /var/lib/ragnar-export/exported
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+from collections.abc import Iterable
+from pathlib import Path
+
+log = logging.getLogger("ragnar-export")
+
+RAGNAR_URL = os.environ.get("RAGNAR_URL", "http://127.0.0.1:8000").rstrip("/")
+OUT_DIR = Path(os.environ.get("RAGNAR_EXPORT_DIR", "/var/log/wardrive"))
+STATE = Path(os.environ.get("RAGNAR_EXPORT_STATE", "/var/lib/ragnar-export/exported"))
+TIMEOUT_S = 120  # a long drive's CSV takes a Pi Zero a while to build
+SESSION_ID = re.compile(r"^[A-Za-z0-9_-]+$")  # what Ragnar's export route accepts
+
+
+def _get(path: str) -> bytes:
+    with urllib.request.urlopen(f"{RAGNAR_URL}{path}", timeout=TIMEOUT_S) as resp:
+        return resp.read()
+
+
+def to_export(sessions: Iterable[dict], active: str | None, done: set[str]) -> list[str]:
+    """The session ids to write now: not live, not written before, oldest first.
+
+    A session cut off by power loss has no end_time but isn't live either,
+    so it counts as finished.
+    """
+    ids = (s.get("session_id") for s in sessions)
+    return sorted(i for i in ids if i and SESSION_ID.match(i) and i != active and i not in done)
+
+
+def read_state(path: Path) -> set[str]:
+    try:
+        return {line.strip() for line in path.read_text().splitlines() if line.strip()}
+    except FileNotFoundError:
+        return set()
+
+
+def write_csv(session_id: str, content: bytes, out_dir: Path, tmp_dir: Path) -> Path:
+    """Write the CSV whole and then rename it in, so wigle-sync never sees half a file."""
+    if not content.startswith(b"WigleWifi"):
+        raise ValueError(f"session {session_id}: not a WiGLE CSV ({content[:40]!r})")
+    target = out_dir / f"Ragnar-{session_id}.wiglecsv"
+    with tempfile.NamedTemporaryFile(dir=tmp_dir, delete=False) as tmp:
+        tmp.write(content)
+    os.chmod(tmp.name, 0o644)
+    os.replace(tmp.name, target)
+    return target
+
+
+def run() -> int:
+    try:
+        status = json.loads(_get("/api/wardriving/status"))
+        sessions = json.loads(_get("/api/wardriving/sessions")).get("sessions", [])
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        log.warning("Ragnar's API isn't answering, trying next run: %s", exc)
+        return 0
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    done = read_state(STATE)
+    failed = 0
+    for session_id in to_export(sessions, status.get("session_id"), done):
+        try:
+            target = write_csv(session_id, _get(f"/api/wardriving/export/{session_id}"), OUT_DIR, STATE.parent)
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            log.error("Couldn't export session %s: %s", session_id, exc)
+            failed += 1
+            continue
+        with STATE.open("a") as state:
+            state.write(f"{session_id}\n")
+        log.info("Exported session %s to %s", session_id, target)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    sys.exit(run())

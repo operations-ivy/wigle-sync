@@ -86,8 +86,9 @@ cp .env.template .env   # then fill in
 ### Pi side (one time)
 
 The Pis are in `PI_HOSTS` (#88), synced in turn each run: `brick69` at
-192.168.1.208 (static DHCP lease) and the handheld `scootypuffsr` at
-192.168.1.230. Each Pi answers on its own in the console's HUD and in the
+192.168.1.208 (static DHCP lease) and the handheld `bigragnar` at
+192.168.1.230 (scootypuffsr until it was reflashed with Ragnar: see "A Ragnar
+box" below). Each Pi answers on its own in the console's HUD and in the
 `wigle_sync_pi_host_*` gauges (labelled `pi`); the run's other metrics are
 summed over every Pi. Kismet logs to `/var/log/kismet`. It has two Wi-Fi radios, named by udev `.link` files that match
 the USB chip rather than a MAC, so swapping a dongle keeps its name:
@@ -219,7 +220,40 @@ whose only access is an ACL on that log dir. `pi/setup-pi-user.sh` sets this up
 ssh-keygen -t ed25519 -f ~/.ssh/wigle_sync_ed25519 -N "" -C wigle-sync
 ssh zaphod@brick69 "sudo bash -s -- '$(cat ~/.ssh/wigle_sync_ed25519.pub)'" < pi/setup-pi-user.sh
 ssh-keyscan -t ed25519 brick69 | sed "s/^brick69 /brick69,192.168.1.208 /" > known_hosts   # pins the Pi's host key, by name and address
-ssh-keyscan -t ed25519 scootypuffsr | sed "s/^scootypuffsr /scootypuffsr,192.168.1.230 /" >> known_hosts   # and each other Pi's
+ssh-keyscan -t ed25519 bigragnar | sed "s/^bigragnar /bigragnar,192.168.1.230 /" >> known_hosts   # and each other Pi's
+```
+
+### A Ragnar box (bigragnar)
+
+[Ragnar](https://github.com/PierreGode/Ragnar) has no Kismet: it keeps each
+wardrive as a SQLite session and builds its WiGLE CSV only when its web API is
+asked. `pi/ragnarexport` asks: `ragnar-export.timer` writes each finished
+session, once, to `/var/log/wardrive/Ragnar-<session>.wiglecsv` (the live one
+waits; one cut off by power loss counts as finished), and wigle-sync collects
+it from there like a Kismet log: `PI_REMOTE_DIRS="bigragnar=/var/log/wardrive"`,
+archived to `/var/log/wardrive/uploaded`. Keep Ragnar's own WiGLE auto-upload
+off, or a drive goes up twice, unfiltered. The installer also makes the
+`wigle-sync` user (`setup-pi-user.sh` with `LOG_DIR`):
+
+```bash
+scp -r pi/ragnarexport pi/setup-pi-user.sh ragnar@bigragnar.local:/tmp/
+ssh -t ragnar@bigragnar.local "sudo bash /tmp/ragnarexport/setup-ragnar-export.sh '$(cat ~/.ssh/wigle_sync_ed25519.pub)'"
+```
+
+### Friendly networks
+
+The house's and the neighbours' networks are never uploaded, from any Pi: rows
+whose MAC or exact SSID is on the list are dropped from each `.wiglecsv` before
+upload, with the Pi's own radios. The list is private, so it is **never in any
+git repo, sealed or not**: it lives only in the Secret `wigle-sync-friendly`,
+made by hand from a YAML file with `macs:` and `ssids:` lists, mounted as
+`FRIENDLY_NETWORKS_PATH`. The CronJob needs it: without it no run starts.
+Put an SSID on the list only when the name is one household's; a common one
+(a hotspot chain's, a default) would drop it everywhere, so list those by MAC.
+
+```bash
+kubectl -n wigle create secret generic wigle-sync-friendly \
+  --from-file=friendly-networks.yaml=<your copy> --dry-run=client -o yaml | kubectl apply -f -
 ```
 
 WiGLE rejects uploads over 180 MiB, and Kismet can't rotate `.kismet` logs by

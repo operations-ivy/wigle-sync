@@ -7,10 +7,11 @@ from unittest import mock
 
 import pytest
 
+from config import load_friendly
 from config import Settings
 from observability import RunStats
 from pi_client import RemoteFile
-from sync import drop_own_radios
+from sync import drop_networks
 from sync import has_observations
 from sync import pi_is_online
 from sync import recover_kismet_db
@@ -187,21 +188,21 @@ def test_stationary_sessions_are_archived_without_upload(tmp_path):
 def test_the_pis_own_radios_are_left_out_of_the_upload(tmp_path):
     csv = tmp_path / "Kismet-1.wiglecsv"
     csv.write_text("WigleWifi-1.4\nMAC,SSID\nB8:27:EB:00:00:01,car\naa:bb:cc:dd:ee:ff,x\n")
-    assert drop_own_radios(csv, frozenset({"b8:27:eb:00:00:01"})) == 1
+    assert drop_networks(csv, frozenset({"b8:27:eb:00:00:01"})) == 1
     assert csv.read_text() == "WigleWifi-1.4\nMAC,SSID\naa:bb:cc:dd:ee:ff,x\n"
 
 
 def test_no_own_radios_leaves_the_file_alone(tmp_path):
     csv = tmp_path / "Kismet-1.wiglecsv"
     csv.write_text("WigleWifi-1.4\nMAC,SSID\naa:bb:cc:dd:ee:ff,x\n")
-    assert drop_own_radios(csv, frozenset()) == 0
+    assert drop_networks(csv, frozenset()) == 0
     assert csv.read_text() == "WigleWifi-1.4\nMAC,SSID\naa:bb:cc:dd:ee:ff,x\n"
 
 
 def test_an_ssid_that_isnt_utf8_survives_the_rewrite(tmp_path):
     csv = tmp_path / "Kismet-1.wiglecsv"
     csv.write_bytes(b"WigleWifi-1.4\nMAC,SSID\nb8:27:eb:00:00:01,car\naa:bb:cc:dd:ee:ff,caf\xe9\n")
-    assert drop_own_radios(csv, frozenset({"b8:27:eb:00:00:01"})) == 1
+    assert drop_networks(csv, frozenset({"b8:27:eb:00:00:01"})) == 1
     assert csv.read_bytes() == b"WigleWifi-1.4\nMAC,SSID\naa:bb:cc:dd:ee:ff,caf\xe9\n"
 
 
@@ -262,3 +263,72 @@ def test_each_pis_settings_are_its_own(monkeypatch):
     one = Settings.from_env().for_host("scootypuffsr")
     assert one.pi_host == "scootypuffsr"
     assert one.hosts == ("scootypuffsr",)
+
+
+def test_a_pi_can_have_its_own_log_dir(monkeypatch):
+    monkeypatch.setenv("WIGLE_API_NAME", "n")
+    monkeypatch.setenv("WIGLE_API_TOKEN", "t")
+    monkeypatch.setenv("PI_HOSTS", "brick69,bigragnar")
+    monkeypatch.setenv("PI_REMOTE_DIRS", "bigragnar=/var/log/wardrive/")
+    monkeypatch.delenv("PI_REMOTE_DIR", raising=False)
+    monkeypatch.delenv("PI_ARCHIVE_DIR", raising=False)
+    s = Settings.from_env()
+    ragnar, brick69 = s.for_host("bigragnar"), s.for_host("brick69")
+    assert (ragnar.pi_remote_dir, ragnar.pi_archive_dir) == ("/var/log/wardrive/", "/var/log/wardrive/uploaded")
+    assert (brick69.pi_remote_dir, brick69.pi_archive_dir) == ("/var/log/kismet", "/var/log/kismet/uploaded")
+
+
+@pytest.mark.parametrize("value", ["bigragnar", "bigragnar=", "=/x"])
+def test_pi_remote_dirs_must_be_pairs(monkeypatch, value):
+    monkeypatch.setenv("WIGLE_API_NAME", "n")
+    monkeypatch.setenv("WIGLE_API_TOKEN", "t")
+    monkeypatch.setenv("PI_HOST", "brick69")
+    monkeypatch.setenv("PI_REMOTE_DIRS", value)
+    with pytest.raises(ValueError, match="key=value"):
+        Settings.from_env()
+
+
+def test_friendly_networks_go_by_mac_or_exact_ssid(tmp_path):
+    csv = tmp_path / "Ragnar-1.wiglecsv"
+    csv.write_text(
+        "WigleWifi-1.4\nMAC,SSID\n"
+        "02:00:00:00:00:01,anything\n"
+        "02:00:00:00:00:02,Next Door\n"
+        '02:00:00:00:00:03,"Next Door, upstairs"\n'
+        "02:00:00:00:00:04,next door\n"
+    )
+    assert drop_networks(csv, frozenset({"02:00:00:00:00:01"}), frozenset({"Next Door", "Next Door, upstairs"})) == 3
+    assert csv.read_text() == "WigleWifi-1.4\nMAC,SSID\n02:00:00:00:00:04,next door\n"
+
+
+def test_friendly_list_loads_from_yaml(tmp_path):
+    path = tmp_path / "friendly.yaml"
+    path.write_text('macs:\n  - "02:00:00:00:00:AA"\nssids:\n  - "Next Door"\n')
+    assert load_friendly(str(path)) == (frozenset({"02:00:00:00:00:aa"}), frozenset({"Next Door"}))
+    assert load_friendly(None) == (frozenset(), frozenset())
+
+
+def test_a_friendly_list_that_cant_be_read_stops_the_run(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        load_friendly(str(tmp_path / "missing.yaml"))
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("- just a list\n")
+    with pytest.raises(ValueError, match="mapping"):
+        load_friendly(str(bad))
+
+
+def test_sync_file_leaves_friendly_networks_out(tmp_path):
+    csv = tmp_path / "Ragnar-1.wiglecsv"
+    csv.write_text("WigleWifi-1.4\nMAC,SSID\n02:00:00:00:00:01,Next Door\naa:bb:cc:dd:ee:ff,x\n")
+    pi, wigle, stats = mock.Mock(), mock.Mock(), RunStats()
+    pi.download.return_value = csv
+    uploaded = []
+
+    def fake_upload(path):
+        uploaded.append(path.read_text())
+        return {"results": []}
+
+    wigle.upload.side_effect = fake_upload
+    remote = RemoteFile(csv.name, f"/r/{csv.name}", csv.stat().st_size, 0)
+    sync_file(pi, wigle, remote, _settings(compress=False, friendly_ssids=frozenset({"Next Door"})), stats)
+    assert uploaded == ["WigleWifi-1.4\nMAC,SSID\naa:bb:cc:dd:ee:ff,x\n"]

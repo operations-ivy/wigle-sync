@@ -1,0 +1,8 @@
+[Unit]
+Description=Export Ragnar's finished wardrives as .wiglecsv files for wigle-sync
+After=ragnar.service network.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/default/ragnar-export
+ExecStart=/usr/bin/python3 /usr/local/lib/ragnar-export/ragnar_export.py
