@@ -41,9 +41,13 @@ spec:
                       key: WIGLE_API_TOKEN
                 - name: WIGLE_DONATE
                   value: "false"
-                # Every wardriving Pi, synced in turn (#88).
+                # Every wardriving Pi, synced in turn (#88). bigragnar (the
+                # handheld scootypuffsr was, reflashed with Ragnar) has no Kismet:
+                # pi/ragnarexport writes its drives to its own dir.
                 - name: PI_HOSTS
-                  value: "brick69,scootypuffsr"
+                  value: "brick69,bigragnar"
+                - name: PI_REMOTE_DIRS
+                  value: "bigragnar=/var/log/wardrive"
                 - name: PI_USER
                   value: "wigle-sync"
                 - name: PI_SSH_KEY_PATH
@@ -103,12 +107,21 @@ spec:
                 # (brick420's SD card is tight).
                 - name: TMPDIR
                   value: "/work"
+                # The friendly networks (the house's, the neighbours'), never
+                # uploaded. Private, so never in git: a Secret made by hand,
+                # wigle-sync-friendly (README). Not optional: without it no run
+                # starts, rather than upload them.
+                - name: FRIENDLY_NETWORKS_PATH
+                  value: "/friendly/friendly-networks.yaml"
               volumeMounts:
                 - name: secrets
                   mountPath: /secrets
                   readOnly: true
                 - name: work
                   mountPath: /work
+                - name: friendly
+                  mountPath: /friendly
+                  readOnly: true
               resources:
                 requests:
                   cpu: 50m
@@ -130,3 +143,7 @@ spec:
             - name: work
               emptyDir:
                 sizeLimit: 2Gi
+            - name: friendly
+              secret:
+                secretName: wigle-sync-friendly
+                defaultMode: 0400
