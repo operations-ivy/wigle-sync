@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -50,3 +51,41 @@ def test_refuses_what_isnt_a_wigle_csv(tmp_path):
     with pytest.raises(ValueError, match="not a WiGLE CSV"):
         ragnar_export.write_csv("x", b'{"error": "boom"}', tmp_path, tmp_path)
     assert list(tmp_path.iterdir()) == []
+
+
+ALL_OFF = {"auto_upload": False, "wigle_api_token": "", "adsb_wardrift_auto": False, "pushover_enabled": False}
+
+
+def test_nothing_to_turn_off_when_every_upload_is_off():
+    assert ragnar_export.uploads_on(ALL_OFF) == {}
+
+
+def test_finds_each_upload_left_on_by_its_api():
+    config = ALL_OFF | {"auto_upload": True, "wigle_api_token": "abc", "pushover_enabled": True}
+    assert ragnar_export.uploads_on(config) == {
+        "/api/wardriving/upload-config": {"auto_upload": False, "wigle_api_token": ""},
+        "/api/config": {"pushover_enabled": False},
+    }
+
+
+def test_turns_uploads_off_and_says_so(monkeypatch):
+    config = ALL_OFF | {"auto_upload": True}
+    posted = []
+
+    def post(path, body):
+        posted.append(path)
+        config.update(body)
+
+    monkeypatch.setattr(ragnar_export, "_get", lambda path: ragnar_export.json.dumps(config).encode())
+    monkeypatch.setattr(ragnar_export, "_post", post)
+    assert ragnar_export.keep_uploads_off() is False
+    assert posted == ["/api/wardriving/upload-config"]
+    assert ragnar_export.keep_uploads_off() is True
+
+
+def test_an_upload_that_wont_turn_off_is_an_error(monkeypatch):
+    stuck = json.dumps(ALL_OFF | {"pushover_enabled": True}).encode()
+    monkeypatch.setattr(ragnar_export, "_get", lambda path: stuck)
+    monkeypatch.setattr(ragnar_export, "_post", lambda path, body: None)
+    with pytest.raises(RuntimeError, match="still on"):
+        ragnar_export.keep_uploads_off()

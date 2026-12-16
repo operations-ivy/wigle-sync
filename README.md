@@ -231,8 +231,11 @@ asked. `pi/ragnarexport` asks: `ragnar-export.timer` writes each finished
 session, once, to `/var/log/wardrive/Ragnar-<session>.wiglecsv` (the live one
 waits; one cut off by power loss counts as finished), and wigle-sync collects
 it from there like a Kismet log: `PI_REMOTE_DIRS="bigragnar=/var/log/wardrive"`,
-archived to `/var/log/wardrive/uploaded`. Keep Ragnar's own WiGLE auto-upload
-off, or a drive goes up twice, unfiltered. The installer also makes the
+archived to `/var/log/wardrive/uploaded`. Ragnar's own uploads stay off: each
+exporter run turns off its wardrive auto-upload (WiGLE, WDGWars, Wardrift), its
+ADS-B uploads and Pushover, and clears their credentials, if any came back on
+(its web UI has no login), and the installer points those services' hosts at
+`0.0.0.0` in `/etc/hosts`. Otherwise a drive would go up twice, unfiltered. The installer also makes the
 `wigle-sync` user (`setup-pi-user.sh` with `LOG_DIR`):
 
 ```bash

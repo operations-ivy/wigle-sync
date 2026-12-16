@@ -9,6 +9,11 @@ sessions already written are listed in STATE, so an archived one is never
 written again. The live session (status's session_id) is left for a later
 run. Run by ragnar-export.timer.
 
+Each run also keeps Ragnar's own uploads off (keep_uploads_off): its
+wardrive auto-upload (WiGLE, WDGWars, Wardrift), ADS-B uploads and Pushover.
+Its web UI has no login, so a click or an update could turn one back on;
+uploads go through wigle-sync only, which leaves the friendly networks out.
+
 Settings come from the environment (the unit's EnvironmentFile):
   RAGNAR_URL         Ragnar's web UI, default http://127.0.0.1:8000
   RAGNAR_EXPORT_DIR  where the .wiglecsv files go, default /var/log/wardrive
@@ -41,6 +46,48 @@ SESSION_ID = re.compile(r"^[A-Za-z0-9_-]+$")  # what Ragnar's export route accep
 def _get(path: str) -> bytes:
     with urllib.request.urlopen(f"{RAGNAR_URL}{path}", timeout=TIMEOUT_S) as resp:
         return resp.read()
+
+
+def _post(path: str, body: dict) -> None:
+    req = urllib.request.Request(
+        f"{RAGNAR_URL}{path}", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}
+    )
+    with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:
+        resp.read()
+
+
+# Ragnar's settings that send data off the box by themselves, with the value
+# that keeps each off, by the API that sets it.
+UPLOADS_OFF = {
+    "/api/wardriving/upload-config": {
+        "auto_upload": False,
+        "wigle_api_name": "",
+        "wigle_api_token": "",
+        "wdg_key": "",
+        "wardrift_api_key": "",
+    },
+    "/api/config": {"adsb_wardrift_auto": False, "pushover_enabled": False},
+}
+
+
+def uploads_on(config: dict) -> dict[str, dict]:
+    """Of UPLOADS_OFF, the settings `config` (GET /api/config) has on, by API."""
+    return {
+        api: wrong
+        for api, off in UPLOADS_OFF.items()
+        if (wrong := {key: value for key, value in off.items() if bool(config.get(key)) != bool(value)})
+    }
+
+
+def keep_uploads_off() -> bool:
+    """Turn off any of Ragnar's own uploads that are on. False if one was."""
+    found = uploads_on(json.loads(_get("/api/config")))
+    for api, wrong in found.items():
+        log.error("Ragnar had its own uploads on (%s), turning them off", ", ".join(sorted(wrong)))
+        _post(api, UPLOADS_OFF[api])
+    if found and uploads_on(json.loads(_get("/api/config"))):
+        raise RuntimeError("Ragnar's own uploads are still on after turning them off")
+    return not found
 
 
 def to_export(sessions: Iterable[dict], active: str | None, done: set[str]) -> list[str]:
@@ -79,6 +126,11 @@ def run() -> int:
     except (urllib.error.URLError, OSError, ValueError) as exc:
         log.warning("Ragnar's API isn't answering, trying next run: %s", exc)
         return 0
+    try:
+        uploads_were_off = keep_uploads_off()
+    except (urllib.error.URLError, OSError, ValueError, RuntimeError) as exc:
+        log.error("Couldn't check Ragnar's own uploads are off: %s", exc)
+        uploads_were_off = False
     STATE.parent.mkdir(parents=True, exist_ok=True)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     done = read_state(STATE)
@@ -93,7 +145,7 @@ def run() -> int:
         with STATE.open("a") as state:
             state.write(f"{session_id}\n")
         log.info("Exported session %s to %s", session_id, target)
-    return 1 if failed else 0
+    return 1 if failed or not uploads_were_off else 0
 
 
 if __name__ == "__main__":
