@@ -47,6 +47,20 @@ def file_key(path: Path) -> str:
     return digest.hexdigest()
 
 
+def reader(bootstrap: str, group_id: str, timeout: float) -> Consumer:
+    """A consumer for read_topic: no committed offsets, EOF reported."""
+    return Consumer(
+        {
+            "bootstrap.servers": bootstrap,
+            "group.id": group_id,
+            "enable.auto.commit": False,
+            "enable.partition.eof": True,
+            "socket.timeout.ms": int(timeout * 1000),
+        },
+        logger=KAFKA_LOG,
+    )
+
+
 def read_topic(consumer: Consumer, topic: str, timeout: float) -> Iterator[tuple[str, bytes | None]]:
     """Every keyed record of a topic, from the start to its end now, as (key,
     value); a tombstone's value is None. Raises KafkaException or TimeoutError
@@ -99,16 +113,7 @@ class Ledger(NullLedger):
     def __init__(self, bootstrap: str, topic: str = TOPIC, timeout: float = 15.0) -> None:
         self.topic, self.timeout = topic, timeout
         self.states: dict[str, dict[str, Any]] = {}
-        self._consumer = Consumer(
-            {
-                "bootstrap.servers": bootstrap,
-                "group.id": "wigle-sync-ledger",
-                "enable.auto.commit": False,
-                "enable.partition.eof": True,
-                "socket.timeout.ms": int(timeout * 1000),
-            },
-            logger=KAFKA_LOG,
-        )
+        self._consumer = reader(bootstrap, "wigle-sync-ledger", timeout)
         self._producer = Producer(
             {
                 "bootstrap.servers": bootstrap,
@@ -157,6 +162,28 @@ class Ledger(NullLedger):
         if left or self._failed:
             log.warning("Ledger records not delivered", undelivered=left, failed=len(self._failed))
         self._consumer.close()
+
+
+def captured_times(bootstrap: str, topic: str = TOPIC, timeout: float = 15.0) -> dict[str, float]:
+    """When each uploaded drive was captured, by WiGLE transaction id (the
+    console's Captured column): the captured_at the sync records from the
+    file's data. Uploads recorded before it did have none. Raises
+    KafkaException or TimeoutError when Kafka can't be read."""
+    consumer = reader(bootstrap, "wigle-console-ledger", timeout)
+    times: dict[str, float] = {}
+    try:
+        for key, value in read_topic(consumer, topic, timeout):
+            try:
+                record = json.loads(value) if value else {}
+                captured = record.get("captured_at")
+                transids = (record.get("wigle_results") or {}).get("transids") or []
+                if isinstance(captured, (int, float)):
+                    times.update({entry["transId"]: float(captured) for entry in transids if entry.get("transId")})
+            except (ValueError, TypeError, AttributeError, KeyError):
+                log.warning("Unreadable ledger record, ignoring it", key=key)
+    finally:
+        consumer.close()
+    return times
 
 
 def open_ledger(bootstrap: str | None, topic: str = TOPIC) -> NullLedger:

@@ -152,3 +152,42 @@ def test_the_pi_probes_answer_without_prometheus(monkeypatch):
     ):
         got = stats.pi()
     assert got["hosts"] == [{"host": "brick69", "online_now": False, "seen": None}]
+
+
+def _wigle_answers(transactions):
+    stats_reply, trans_reply = mock.Mock(), mock.Mock()
+    stats_reply.json.return_value = {"statistics": {"userName": "u"}}
+    trans_reply.json.return_value = {"results": transactions}
+    return mock.patch.object(stats.requests, "get", side_effect=[stats_reply, trans_reply])
+
+
+def test_capture_time_comes_from_the_ledger_whatever_the_name(monkeypatch):
+    monkeypatch.setenv("WIGLE_API_NAME", "n")
+    monkeypatch.setenv("WIGLE_API_TOKEN", "t")
+    transactions = [
+        {"transid": "20261216-00002", "fileName": "1797462010_Ragnar-20261216_145821.wiglecsv.tar.gz"},
+        {"transid": "20261009-00001", "fileName": "1_Kismet-20261009-01-04-41-1.wiglecsv"},
+        {"transid": "20261008-00001", "fileName": "1_Ragnar-20261008_120000.wiglecsv"},
+    ]
+    with (
+        _wigle_answers(transactions),
+        mock.patch.object(stats, "KAFKA_BOOTSTRAP", "kafka:9092"),
+        mock.patch.object(stats.ledger, "captured_times", return_value={"20261216-00002": 1797469635.0}),
+    ):
+        uploads = stats._wigle()["uploads"]
+    # From the ledger; from an older Kismet name; and nothing to go by.
+    assert [upload["captured_at"] for upload in uploads] == [1797469635.0, 1791507881.0, None]
+
+
+def test_an_unreadable_ledger_only_blanks_captured(monkeypatch):
+    monkeypatch.setenv("WIGLE_API_NAME", "n")
+    monkeypatch.setenv("WIGLE_API_TOKEN", "t")
+    transactions = [{"transid": "20261216-00002", "fileName": "1_Ragnar-20261216_145821.wiglecsv"}]
+    with (
+        _wigle_answers(transactions),
+        mock.patch.object(stats, "KAFKA_BOOTSTRAP", "kafka:9092"),
+        mock.patch.object(stats.ledger, "captured_times", side_effect=stats.ledger.KafkaException("down")),
+    ):
+        uploads = stats._wigle()["uploads"]
+    assert uploads[0]["captured_at"] is None
+    assert uploads[0]["file"] == "Ragnar-20261216_145821.wiglecsv"

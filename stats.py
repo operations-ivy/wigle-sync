@@ -11,11 +11,12 @@ from datetime import datetime
 from datetime import timezone
 from typing import Any
 
-import requests
 import brick_observe
+import requests
 
 import console_metrics
 import detect
+import ledger
 from observability import DETECTIONS
 from observability import PI_HOST_PREFIX
 from sync import pi_is_online
@@ -29,6 +30,8 @@ PROMETHEUS_URL = os.environ.get(
 )
 LOKI_URL = os.environ.get("LOKI_URL", "http://loki.monitoring.svc.cluster.local:3100")
 NAMESPACE = os.environ.get("SYNC_NAMESPACE", "wigle")
+# The ledger the console reads capture times from (ledger.captured_times).
+KAFKA_BOOTSTRAP = os.environ.get("KAFKA_BOOTSTRAP")
 CRONJOB = os.environ.get("SYNC_CRONJOB", "wigle-sync")
 # The sync job's container. Faults come only from it: the console's own hiccups
 # (a slow Loki, say) are not worth showing on the console.
@@ -228,6 +231,7 @@ def history() -> dict[str, Any]:
         "already_uploaded",
         "archived_kept",
         "failed",
+        "rejected",
         "deferred",
         "bytes_uploaded",
         "duration_seconds",
@@ -269,7 +273,8 @@ def after_action() -> dict[str, Any]:
 
 
 _UPLOAD_NAME = re.compile(r"^\d+_(.+?\.(?:kismet|wiglecsv))")
-# Kismet names each session for its start time, in UTC.
+# Before the ledger carried capture times, the console read them from Kismet's
+# names (its session's start, in UTC); kept for those older uploads only.
 _KISMET_START = re.compile(r"^Kismet-(\d{8}-\d{2}-\d{2}-\d{2})")
 
 
@@ -281,8 +286,21 @@ def _iso_to_epoch(value: str | None) -> float | None:
         return None
 
 
+def _captured_times() -> dict[str, float]:
+    """The ledger's capture times by transaction id; none without Kafka. A
+    Kafka that can't be read only leaves the Captured column blank."""
+    if not KAFKA_BOOTSTRAP:
+        return {}
+    try:
+        return ledger.captured_times(KAFKA_BOOTSTRAP)
+    except Exception as error:  # any Kafka failure: WiGLE's panel must still render
+        log.warning("Capture times unreadable from the ledger", error=str(error))
+        return {}
+
+
 def _captured_at(name: str | None) -> float | None:
-    """When the Kismet session in this file started, from its name."""
+    """When an upload from before the ledger's capture times was captured, from
+    a Kismet name; None for any other name."""
     match = _KISMET_START.match(name or "")
     if not match:
         return None
@@ -303,35 +321,36 @@ def _wigle() -> dict[str, Any]:
     )
     trans.raise_for_status()
 
-    s = stats.json()["statistics"]
+    totals = stats.json()["statistics"]
+    captured = _captured_times()
     uploads = []
-    for t in trans.json().get("results", []):
-        match = _UPLOAD_NAME.match(t.get("fileName") or "")
-        name = match.group(1) if match else t.get("fileName")
+    for transaction in trans.json().get("results", []):
+        match = _UPLOAD_NAME.match(transaction.get("fileName") or "")
+        name = match.group(1) if match else transaction.get("fileName")
         uploads.append(
             {
-                "transid": t["transid"],
+                "transid": transaction["transid"],
                 "file": name,
-                "size": t.get("fileSize"),
-                "status": t.get("status"),
-                "percent_done": t.get("percentDone"),
-                "new_gps": t.get("discoveredGps"),
-                "total_gps": t.get("totalGps"),
-                "queued_at": _iso_to_epoch(t.get("firstTime")),
-                "captured_at": _captured_at(name),
+                "size": transaction.get("fileSize"),
+                "status": transaction.get("status"),
+                "percent_done": transaction.get("percentDone"),
+                "new_gps": transaction.get("discoveredGps"),
+                "total_gps": transaction.get("totalGps"),
+                "queued_at": _iso_to_epoch(transaction.get("firstTime")),
+                "captured_at": captured.get(transaction["transid"]) or _captured_at(name),
             }
         )
     return {
-        "user": s.get("userName"),
-        "rank": s.get("rank"),
-        "prev_rank": s.get("prevRank"),
-        "month_rank": s.get("monthRank"),
-        "prev_month_rank": s.get("prevMonthRank"),
-        "wifi_gps": s.get("discoveredWiFiGPS"),
-        "wifi": s.get("discoveredWiFi"),
-        "bt": s.get("discoveredBt"),
-        "locations": s.get("totalWiFiLocations"),
-        "month_events": s.get("eventMonthCount"),
+        "user": totals.get("userName"),
+        "rank": totals.get("rank"),
+        "prev_rank": totals.get("prevRank"),
+        "month_rank": totals.get("monthRank"),
+        "prev_month_rank": totals.get("prevMonthRank"),
+        "wifi_gps": totals.get("discoveredWiFiGPS"),
+        "wifi": totals.get("discoveredWiFi"),
+        "bt": totals.get("discoveredBt"),
+        "locations": totals.get("totalWiFiLocations"),
+        "month_events": totals.get("eventMonthCount"),
         "uploads": uploads,
         "fetched_at": time.time(),
     }
