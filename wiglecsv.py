@@ -6,16 +6,11 @@ says (to WiGLE, the after-action report, the console) won't be wrong? Only the
 content is judged, never the name: Kismet, Ragnar or anything else that writes
 WiGLE's CSV is held to the same rules.
 
-The format (https://api.wigle.net/csvFormat.html): a pre-header line starting
-"WigleWifi-1.", a header naming the columns, then one row per sighting.
-FirstSeen is UTC in every writer seen so far (Kismet and Ragnar both).
-
-A file is refused for a missing pre-header or column, or for any row that is
-the wrong width, has an unknown Type, a malformed MAC, a FirstSeen that isn't
-a believable time, a position off the globe, or a field that should be a
-number and isn't. One exception: the last lines of a write cut short (power
-pulled mid-drive leaves a half line or NUL padding) are only counted, and
-left out of the upload by trim().
+What a file is held to is in wiglecsv_rules.py: its layout, its header and
+every row, each a table of rules. A file that breaks one is refused. One
+exception: the last lines of a write cut short (power pulled mid-drive leaves
+a half line or NUL padding) are only counted, and left out of the upload by
+trim().
 
 Problems name line numbers and what's wrong, never a value: SSIDs and MACs
 don't belong in the logs.
@@ -27,44 +22,16 @@ of is refused, with the reason.
 from __future__ import annotations
 
 import csv
-import math
-import re
-import time
 from collections import Counter
-from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
-from datetime import timezone
-from functools import partial
+from itertools import takewhile
 from pathlib import Path
 
-PRE_HEADER = "WigleWifi-1."
-REQUIRED_COLUMNS = (
-    "MAC",
-    "SSID",
-    "AuthMode",
-    "FirstSeen",
-    "Channel",
-    "RSSI",
-    "CurrentLatitude",
-    "CurrentLongitude",
-    "AltitudeMeters",
-    "AccuracyMeters",
-    "Type",
-)
-# WiGLE's row types. Cell rows carry a network id, not a MAC, in the MAC column.
-TYPES = frozenset({"WIFI", "BT", "BLE", "GSM", "CDMA", "WCDMA", "LTE", "NR"})
-MAC_TYPES = frozenset({"WIFI", "BT", "BLE"})
-MAC = re.compile(r"^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$")
-TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
-# strptime also takes "2026-1-5 1:2:3"; held to the padded shape, the times
-# sort as text, so the earliest is the smallest.
-TIME_SHAPE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
-# Before this, a FirstSeen is a clock that never got set (1970, or a Pi's
-# last-shutdown time), not a drive.
-EARLIEST = datetime(2020, 1, 1, tzinfo=timezone.utc).timestamp()
-# A Pi's clock a little ahead is fine; a day ahead is a wrong clock.
-FUTURE_SLACK_S = 24 * 3600
+import wiglecsv_rules as rules
+from wiglecsv_rules import Row
+from wiglecsv_rules import Rule
+from wiglecsv_rules import Subject
+
 # How many kinds of problem a refusal names; the rest are counted.
 MAX_PROBLEMS = 5
 
@@ -85,83 +52,66 @@ class Verdict:
         return not self.problems
 
 
-Row = dict[str, str]
+class Broken(Exception):
+    """What a stage of check() found wrong, by the rules it holds its subject to."""
+
+    def __init__(self, problems: tuple[str, ...]) -> None:
+        super().__init__("; ".join(problems))
+        self.problems = problems
 
 
-@dataclass(frozen=True)
-class Rule:
-    """One thing every row must be, and how a row that isn't is described."""
+def _demand(subject: Subject, subject_rules: tuple[Rule[Subject], ...]) -> Subject:
+    """`subject`, if it keeps every rule; Broken, naming each rule it breaks, if not."""
+    problems = tuple(rule.problem for rule in subject_rules if not rule.holds(subject))
+    if problems:
+        raise Broken(problems)
+    return subject
 
-    problem: str
-    holds: Callable[[Row], bool]
 
-
-def _number(value: str, kind: Callable[[str], float] = float) -> float:
-    """The value as a number; NaN when it isn't one, so every bound fails it."""
+def _read(path: Path) -> list[str]:
+    """The file's lines, ends kept; Broken when it can't be read."""
     try:
-        return kind(value)
-    except ValueError:
-        return math.nan
+        # surrogateescape: an SSID that isn't UTF-8 is not a problem, only bytes.
+        return path.read_text(encoding="utf-8", errors="surrogateescape").splitlines(keepends=True)
+    except OSError as error:
+        raise Broken((f"unreadable: {error.strerror or error}",)) from error
 
 
-def _within(value: str, low: float = -math.inf, high: float = math.inf) -> bool:
-    """A finite number from low to high (NaN and infinity fail every bound)."""
-    number = _number(value)
-    return math.isfinite(number) and low <= number <= high
-
-
-def _whole(value: str) -> bool:
-    return not math.isnan(_number(value, int))
-
-
-def _blank_or(test: Callable[[str], bool]) -> Callable[[str], bool]:
-    return lambda value: not value or test(value)
-
-
-def _believable_time(value: str, latest: float) -> bool:
-    """A UTC FirstSeen in the padded shape, from EARLIEST to `latest`."""
+def _header(lines: list[str]) -> list[str]:
+    """The column names, once the layout and the header keep their rules."""
+    _demand(lines, rules.LAYOUT_RULES)
     try:
-        seen = datetime.strptime(value, TIME_FORMAT).replace(tzinfo=timezone.utc).timestamp()
-    except ValueError:
-        return False
-    return bool(TIME_SHAPE.match(value)) and EARLIEST <= seen <= latest
+        header = next(csv.reader([lines[1]]), [])
+    except csv.Error as error:
+        raise Broken(("line 2 isn't a readable CSV header",)) from error
+    return _demand([name.strip() for name in header], rules.HEADER_RULES)
 
 
-def _mac_where_needed(row: Row) -> bool:
-    """Wi-Fi and Bluetooth rows carry a MAC; cell rows carry a network id."""
-    return row["Type"] not in MAC_TYPES or bool(MAC.match(row["MAC"]))
-
-
-def _column(name: str, test: Callable[[str], bool]) -> Callable[[Row], bool]:
-    return lambda row: test(row[name])
-
-
-def rules(now: float) -> tuple[Rule, ...]:
-    """What every row must be, in the order a broken one is reported."""
-    return (
-        Rule("an unknown Type", _column("Type", TYPES.__contains__)),
-        Rule("a malformed MAC", _mac_where_needed),
-        Rule(
-            "a FirstSeen that isn't a believable UTC time",
-            _column("FirstSeen", partial(_believable_time, latest=now + FUTURE_SLACK_S)),
-        ),
-        Rule("a Channel that isn't a whole number", _column("Channel", _whole)),
-        Rule("an RSSI that isn't a whole number", _column("RSSI", _whole)),
-        Rule("a CurrentLatitude off the globe", _column("CurrentLatitude", partial(_within, low=-90, high=90))),
-        Rule("a CurrentLongitude off the globe", _column("CurrentLongitude", partial(_within, low=-180, high=180))),
-        Rule("an AltitudeMeters that isn't a number", _column("AltitudeMeters", _blank_or(_within))),
-        Rule("an AccuracyMeters that isn't a number", _column("AccuracyMeters", _blank_or(_within))),
-    )
-
-
-def row_problem(row: Row, row_rules: tuple[Rule, ...]) -> str | None:
-    """The first rule `row` breaks, as its problem; None when it breaks none."""
-    return next((rule.problem for rule in row_rules if not rule.holds(row)), None)
+def _row(line: str, header: list[str]) -> Row:
+    """The line as a row of the header's columns, once it keeps every rule."""
+    try:
+        row = dict(zip(header, next(csv.reader([line]), []), strict=True))
+    except csv.Error as error:
+        raise Broken(("unreadable CSV",)) from error
+    except ValueError as error:  # zip(strict=True): not as many fields as columns
+        raise Broken(("the wrong number of fields",)) from error
+    return _demand(row, rules.ROW_RULES)
 
 
 def _cut_short(line: str, last: bool) -> bool:
     """A line a write cut short: NUL padding, blank, or the last line unfinished."""
     return "\0" in line or not line.strip() or (last and not line.endswith("\n"))
+
+
+def _cut_off(bad_lines: list[int], lines: list[str]) -> int:
+    """How many of the last lines are a write cut short: bad, back to back
+    from the very end, and each NUL padded, blank or (the last) unfinished."""
+
+    def cut_short(bad_line: int, from_the_end: int) -> bool:
+        return bad_line == from_the_end and _cut_short(lines[bad_line - 1], last=bad_line == len(lines))
+
+    pairs = zip(reversed(bad_lines), range(len(lines), 0, -1))
+    return sum(1 for _ in takewhile(lambda pair: cut_short(*pair), pairs))
 
 
 def _summary(bad: list[tuple[int, str]]) -> tuple[str, ...]:
@@ -179,33 +129,15 @@ def _summary(bad: list[tuple[int, str]]) -> tuple[str, ...]:
     return tuple(named)
 
 
-def check(path: Path, now: float | None = None) -> Verdict:
-    """Whether the .wiglecsv at `path` can be processed and trusted. An empty
-    file is accepted with no rows: there's nothing in it to get wrong."""
-    now = time.time() if now is None else now
+def check(path: Path) -> Verdict:
+    """Whether the .wiglecsv at `path` can be processed and trusted. A problem
+    in the file is a Broken from one of the stages, caught here."""
     try:
-        # surrogateescape: an SSID that isn't UTF-8 is not a problem, only bytes.
-        lines = path.read_text(encoding="utf-8", errors="surrogateescape").splitlines(keepends=True)
-    except OSError as error:
-        return Verdict(problems=(f"unreadable: {error.strerror or error}",))
-    if not lines:
-        return Verdict()
-    if not lines[0].startswith(PRE_HEADER):
-        return Verdict(problems=(f"line 1 isn't WiGLE's pre-header ({PRE_HEADER}x)",))
-    if len(lines) < 2:
-        return Verdict(problems=("no header line",))
-    try:
-        header = next(csv.reader([lines[1]]), [])
-    except csv.Error:
-        return Verdict(problems=("line 2 isn't a readable CSV header",))
-    header = [name.strip() for name in header]
-    missing = [name for name in REQUIRED_COLUMNS if name not in header]
-    if missing:
-        return Verdict(problems=(f"the header has no {', '.join(missing)} column{'s' if len(missing) > 1 else ''}",))
-    if len(set(header)) != len(header):
-        return Verdict(problems=("the header names a column twice",))
+        lines = _read(path)
+        header = _header(lines) if lines else []  # an empty file: nothing in it to get wrong
+    except Broken as broken:
+        return Verdict(problems=broken.problems)
 
-    row_rules = rules(now)
     rows = lines[2:]
     bad: list[tuple[int, str]] = []
     first_seen: list[str] = []
@@ -213,33 +145,19 @@ def check(path: Path, now: float | None = None) -> Verdict:
     # always names the line on disk, which is what a problem must point to.
     for line_number, line in enumerate(rows, start=3):
         try:
-            row = dict(zip(header, next(csv.reader([line]), []), strict=True))
-        except csv.Error:
-            bad.append((line_number, "unreadable CSV"))
-            continue
-        except ValueError:  # zip(strict=True): not as many fields as columns
-            bad.append((line_number, "the wrong number of fields"))
-            continue
-        problem = row_problem(row, row_rules)
-        if problem:
-            bad.append((line_number, problem))
-        else:
-            first_seen.append(row["FirstSeen"])
+            first_seen.append(_row(line, header)["FirstSeen"])
+        except Broken as broken:
+            bad.append((line_number, broken.problems[0]))
 
-    # A write cut short spoils only the very end: peel those lines off.
-    cut_off = 0
-    while bad and bad[-1][0] == len(lines) - cut_off:
-        is_final_line = cut_off == 0
-        if not _cut_short(lines[-1 - cut_off], last=is_final_line):
-            break
-        bad.pop()
-        cut_off += 1
-    # The times are all in the padded shape (TIME_SHAPE): the earliest is the smallest.
+    cut_off = _cut_off([line_number for line_number, _ in bad], lines)
+    # The times are all in the padded shape (rules.TIME_SHAPE): the earliest is the smallest.
     earliest = min(first_seen, default=None)
-    captured_at = (
-        None if earliest is None else datetime.strptime(earliest, TIME_FORMAT).replace(tzinfo=timezone.utc).timestamp()
+    return Verdict(
+        problems=_summary(bad[: len(bad) - cut_off]),
+        rows=len(rows) - cut_off,
+        captured_at=None if earliest is None else rules.utc(earliest),
+        cut_off=cut_off,
     )
-    return Verdict(problems=_summary(bad), rows=len(rows) - cut_off, captured_at=captured_at, cut_off=cut_off)
 
 
 def trim(path: Path, lines: int) -> None:

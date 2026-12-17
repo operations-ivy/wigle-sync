@@ -7,6 +7,7 @@ from unittest import mock
 import pytest
 
 import wiglecsv
+import wiglecsv_rules
 from observability import RunStats
 from pi_client import RemoteFile
 from sync import sync_file
@@ -26,10 +27,16 @@ KISMET = "02:00:00:00:00:03,,[WPS][ESS],2026-12-16 21:05:00,6,-85,40.0,-75.01,0.
 NOW = datetime(2026, 12, 17, tzinfo=timezone.utc).timestamp()
 
 
+@pytest.fixture(autouse=True)
+def pinned_clock(monkeypatch):
+    """The FirstSeen rule's "a day from now", at NOW."""
+    monkeypatch.setattr(wiglecsv_rules, "clock", lambda: NOW)
+
+
 def _check(tmp_path, text, name="any-name-at-all.wiglecsv"):
     path = tmp_path / name
     path.write_bytes(text.encode("utf-8", errors="surrogateescape"))
-    return wiglecsv.check(path, now=NOW)
+    return wiglecsv.check(path)
 
 
 def test_kismet_and_ragnar_rows_are_accepted_whatever_the_name(tmp_path):
@@ -89,6 +96,14 @@ def test_a_bad_row_anywhere_but_the_end_refuses_the_file(tmp_path, row, problem)
     assert problem in verdict.problems[0] and "line 4" in verdict.problems[0]
 
 
+def test_a_header_refusal_names_every_missing_column(tmp_path):
+    verdict = _check(tmp_path, PRE_HEADER + "MAC,SSID,AuthMode,FirstSeen,Channel,RSSI,Type\n")
+    assert verdict.problems == tuple(
+        f"the header has no {name} column"
+        for name in ("CurrentLatitude", "CurrentLongitude", "AltitudeMeters", "AccuracyMeters")
+    )
+
+
 def test_cell_rows_need_no_mac(tmp_path):
     cell = "310260_12345_67890,T-Mobile,LTE;us,2026-12-16 21:07:15,66,-90,40.0,-75.0,90,5,LTE\n"
     assert _check(tmp_path, HEADER + cell).accepted
@@ -113,7 +128,7 @@ def test_a_write_cut_short_at_the_end_is_accepted_and_trimmed(tmp_path):
     tail = "\0" * 32 + "][ESS],2026-12-16 21:12:04,1,-106,40.0,-75.0,6\n" + "\0" * 40
     path = tmp_path / "cut.wiglecsv"
     path.write_text(HEADER + WIFI + BT + tail)
-    verdict = wiglecsv.check(path, now=NOW)
+    verdict = wiglecsv.check(path)
     assert verdict.accepted and verdict.rows == 2 and verdict.cut_off == 2
     wiglecsv.trim(path, verdict.cut_off)
     assert path.read_text() == HEADER + WIFI + BT
