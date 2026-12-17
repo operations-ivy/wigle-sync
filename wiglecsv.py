@@ -31,9 +31,11 @@ import math
 import re
 import time
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from datetime import timezone
+from functools import partial
 from pathlib import Path
 
 PRE_HEADER = "WigleWifi-1."
@@ -55,6 +57,9 @@ TYPES = frozenset({"WIFI", "BT", "BLE", "GSM", "CDMA", "WCDMA", "LTE", "NR"})
 MAC_TYPES = frozenset({"WIFI", "BT", "BLE"})
 MAC = re.compile(r"^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$")
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
+# strptime also takes "2026-1-5 1:2:3"; held to the padded shape, the times
+# sort as text, so the earliest is the smallest.
+TIME_SHAPE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
 # Before this, a FirstSeen is a clock that never got set (1970, or a Pi's
 # last-shutdown time), not a drive.
 EARLIEST = datetime(2020, 1, 1, tzinfo=timezone.utc).timestamp()
@@ -80,45 +85,78 @@ class Verdict:
         return not self.problems
 
 
-def _number(value: str, kind: type) -> float | None:
+Row = dict[str, str]
+
+
+@dataclass(frozen=True)
+class Rule:
+    """One thing every row must be, and how a row that isn't is described."""
+
+    problem: str
+    holds: Callable[[Row], bool]
+
+
+def _number(value: str, kind: Callable[[str], float] = float) -> float:
+    """The value as a number; NaN when it isn't one, so every bound fails it."""
     try:
-        number = kind(value)
+        return kind(value)
     except ValueError:
-        return None
-    return number if math.isfinite(number) else None
+        return math.nan
 
 
-def _first_seen(value: str, now: float) -> float | None:
+def _within(value: str, low: float = -math.inf, high: float = math.inf) -> bool:
+    """A finite number from low to high (NaN and infinity fail every bound)."""
+    number = _number(value)
+    return math.isfinite(number) and low <= number <= high
+
+
+def _whole(value: str) -> bool:
+    return not math.isnan(_number(value, int))
+
+
+def _blank_or(test: Callable[[str], bool]) -> Callable[[str], bool]:
+    return lambda value: not value or test(value)
+
+
+def _believable_time(value: str, latest: float) -> bool:
+    """A UTC FirstSeen in the padded shape, from EARLIEST to `latest`."""
     try:
         seen = datetime.strptime(value, TIME_FORMAT).replace(tzinfo=timezone.utc).timestamp()
     except ValueError:
-        return None
-    return seen if EARLIEST <= seen <= now + FUTURE_SLACK_S else None
+        return False
+    return bool(TIME_SHAPE.match(value)) and EARLIEST <= seen <= latest
 
 
-def _row_problem(fields: list[str], columns: dict[str, int], now: float) -> tuple[str | None, float | None]:
-    """What's wrong with one row (None when nothing), and its FirstSeen."""
-    if len(fields) != len(columns):
-        return "the wrong number of fields", None
-    row = {name: fields[index] for name, index in columns.items()}
-    row_type = row["Type"]
-    if row_type not in TYPES:
-        return "an unknown Type", None
-    if row_type in MAC_TYPES and not MAC.match(row["MAC"]):
-        return "a malformed MAC", None
-    seen = _first_seen(row["FirstSeen"], now)
-    if seen is None:
-        return "a FirstSeen that isn't a believable UTC time", None
-    for name in ("Channel", "RSSI"):
-        if _number(row[name], int) is None:
-            return f"a {name} that isn't a whole number", None
-    lat, lon = _number(row["CurrentLatitude"], float), _number(row["CurrentLongitude"], float)
-    if lat is None or lon is None or not (-90 <= lat <= 90 and -180 <= lon <= 180):
-        return "a position off the globe", None
-    for name in ("AltitudeMeters", "AccuracyMeters"):
-        if row[name] and _number(row[name], float) is None:
-            return f"an {name} that isn't a number", None
-    return None, seen
+def _mac_where_needed(row: Row) -> bool:
+    """Wi-Fi and Bluetooth rows carry a MAC; cell rows carry a network id."""
+    return row["Type"] not in MAC_TYPES or bool(MAC.match(row["MAC"]))
+
+
+def _column(name: str, test: Callable[[str], bool]) -> Callable[[Row], bool]:
+    return lambda row: test(row[name])
+
+
+def rules(now: float) -> tuple[Rule, ...]:
+    """What every row must be, in the order a broken one is reported."""
+    return (
+        Rule("an unknown Type", _column("Type", TYPES.__contains__)),
+        Rule("a malformed MAC", _mac_where_needed),
+        Rule(
+            "a FirstSeen that isn't a believable UTC time",
+            _column("FirstSeen", partial(_believable_time, latest=now + FUTURE_SLACK_S)),
+        ),
+        Rule("a Channel that isn't a whole number", _column("Channel", _whole)),
+        Rule("an RSSI that isn't a whole number", _column("RSSI", _whole)),
+        Rule("a CurrentLatitude off the globe", _column("CurrentLatitude", partial(_within, low=-90, high=90))),
+        Rule("a CurrentLongitude off the globe", _column("CurrentLongitude", partial(_within, low=-180, high=180))),
+        Rule("an AltitudeMeters that isn't a number", _column("AltitudeMeters", _blank_or(_within))),
+        Rule("an AccuracyMeters that isn't a number", _column("AccuracyMeters", _blank_or(_within))),
+    )
+
+
+def row_problem(row: Row, row_rules: tuple[Rule, ...]) -> str | None:
+    """The first rule `row` breaks, as its problem; None when it breaks none."""
+    return next((rule.problem for rule in row_rules if not rule.holds(row)), None)
 
 
 def _cut_short(line: str, last: bool) -> bool:
@@ -166,25 +204,27 @@ def check(path: Path, now: float | None = None) -> Verdict:
         return Verdict(problems=(f"the header has no {', '.join(missing)} column{'s' if len(missing) > 1 else ''}",))
     if len(set(header)) != len(header):
         return Verdict(problems=("the header names a column twice",))
-    columns = {name: index for index, name in enumerate(header)}
 
+    row_rules = rules(now)
     rows = lines[2:]
     bad: list[tuple[int, str]] = []
-    earliest: float | None = None
+    first_seen: list[str] = []
     # One line at a time, not one reader over the file: a line number then
     # always names the line on disk, which is what a problem must point to.
-    for offset, line in enumerate(rows):
-        line_number = offset + 3
+    for line_number, line in enumerate(rows, start=3):
         try:
-            fields = next(csv.reader([line]), [])
+            row = dict(zip(header, next(csv.reader([line]), []), strict=True))
         except csv.Error:
             bad.append((line_number, "unreadable CSV"))
             continue
-        reason, seen = _row_problem(fields, columns, now)
-        if reason:
-            bad.append((line_number, reason))
-        elif seen is not None and (earliest is None or seen < earliest):
-            earliest = seen
+        except ValueError:  # zip(strict=True): not as many fields as columns
+            bad.append((line_number, "the wrong number of fields"))
+            continue
+        problem = row_problem(row, row_rules)
+        if problem:
+            bad.append((line_number, problem))
+        else:
+            first_seen.append(row["FirstSeen"])
 
     # A write cut short spoils only the very end: peel those lines off.
     cut_off = 0
@@ -194,7 +234,12 @@ def check(path: Path, now: float | None = None) -> Verdict:
             break
         bad.pop()
         cut_off += 1
-    return Verdict(problems=_summary(bad), rows=len(rows) - cut_off, captured_at=earliest, cut_off=cut_off)
+    # The times are all in the padded shape (TIME_SHAPE): the earliest is the smallest.
+    earliest = min(first_seen, default=None)
+    captured_at = (
+        None if earliest is None else datetime.strptime(earliest, TIME_FORMAT).replace(tzinfo=timezone.utc).timestamp()
+    )
+    return Verdict(problems=_summary(bad), rows=len(rows) - cut_off, captured_at=captured_at, cut_off=cut_off)
 
 
 def trim(path: Path, lines: int) -> None:
