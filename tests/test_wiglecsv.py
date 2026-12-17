@@ -28,7 +28,7 @@ NOW = datetime(2026, 12, 17, tzinfo=timezone.utc).timestamp()
 
 def _check(tmp_path, text, name="any-name-at-all.wiglecsv"):
     path = tmp_path / name
-    path.write_bytes(text.encode("utf-8", errors="surrogateescape") if isinstance(text, str) else text)
+    path.write_bytes(text.encode("utf-8", errors="surrogateescape"))
     return wiglecsv.check(path, now=NOW)
 
 

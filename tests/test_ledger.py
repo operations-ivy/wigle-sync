@@ -127,7 +127,7 @@ def test_an_unreachable_kafka_raises_for_the_console_to_catch():
     with (
         mock.patch.object(ledgers, "Consumer") as consumer,
         mock.patch.object(ledgers, "read_topic", side_effect=ledgers.KafkaException("down")),
+        pytest.raises(ledgers.KafkaException),
     ):
-        with pytest.raises(ledgers.KafkaException):
-            ledgers.captured_times("kafka:9092")
+        ledgers.captured_times("kafka:9092")
     consumer.return_value.close.assert_called_once()

@@ -96,7 +96,7 @@ def _first_seen(value: str, now: float) -> float | None:
     return seen if EARLIEST <= seen <= now + FUTURE_SLACK_S else None
 
 
-def row_problem(fields: list[str], columns: dict[str, int], now: float) -> tuple[str | None, float | None]:
+def _row_problem(fields: list[str], columns: dict[str, int], now: float) -> tuple[str | None, float | None]:
     """What's wrong with one row (None when nothing), and its FirstSeen."""
     if len(fields) != len(columns):
         return "the wrong number of fields", None
@@ -171,6 +171,8 @@ def check(path: Path, now: float | None = None) -> Verdict:
     rows = lines[2:]
     bad: list[tuple[int, str]] = []
     earliest: float | None = None
+    # One line at a time, not one reader over the file: a line number then
+    # always names the line on disk, which is what a problem must point to.
     for offset, line in enumerate(rows):
         line_number = offset + 3
         try:
@@ -178,7 +180,7 @@ def check(path: Path, now: float | None = None) -> Verdict:
         except csv.Error:
             bad.append((line_number, "unreadable CSV"))
             continue
-        reason, seen = row_problem(fields, columns, now)
+        reason, seen = _row_problem(fields, columns, now)
         if reason:
             bad.append((line_number, reason))
         elif seen is not None and (earliest is None or seen < earliest):
@@ -186,7 +188,10 @@ def check(path: Path, now: float | None = None) -> Verdict:
 
     # A write cut short spoils only the very end: peel those lines off.
     cut_off = 0
-    while bad and bad[-1][0] == len(lines) - cut_off and _cut_short(lines[-1 - cut_off], last=cut_off == 0):
+    while bad and bad[-1][0] == len(lines) - cut_off:
+        is_final_line = cut_off == 0
+        if not _cut_short(lines[-1 - cut_off], last=is_final_line):
+            break
         bad.pop()
         cut_off += 1
     return Verdict(problems=_summary(bad), rows=len(rows) - cut_off, captured_at=earliest, cut_off=cut_off)

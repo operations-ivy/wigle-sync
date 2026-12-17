@@ -170,7 +170,8 @@ def check_follows(pi: PiClient, watch: follows.NullFollows, own_radios: frozense
 def gate(path: Path, name: str) -> wiglecsv.Verdict:
     """wiglecsv.check() on a downloaded file, failing closed: a check that
     breaks refuses the file. A refused file is left on the Pi, unprocessed,
-    for the user to look at; the end of a write cut short is trimmed off."""
+    for the user to look at; the end of a write cut short is trimmed off,
+    inside the same guard, so a trim that breaks refuses the file too."""
     try:
         verdict = wiglecsv.check(path)
         if verdict.accepted and verdict.cut_off:
@@ -225,6 +226,8 @@ def sync_file(
                 recover_kismet_db(local_path)
 
         # The gate (wiglecsv.py): before any step reads it, is it fit to process?
+        # Only .wiglecsv has a format to check; anything else UPLOAD_EXTENSIONS
+        # lets through goes on as before, with no capture time.
         verdict = wiglecsv.Verdict()
         if local_path.suffix == ".wiglecsv":
             with tracer.start_as_current_span("wiglecsv.check"):

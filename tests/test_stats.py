@@ -189,4 +189,5 @@ def test_an_unreadable_ledger_only_blanks_captured(monkeypatch):
         mock.patch.object(stats.ledger, "captured_times", side_effect=stats.ledger.KafkaException("down")),
     ):
         uploads = stats._wigle()["uploads"]
-    assert uploads[0]["captured_at"] is None and uploads[0]["file"] == "Ragnar-20261216_145821.wiglecsv"
+    assert uploads[0]["captured_at"] is None
+    assert uploads[0]["file"] == "Ragnar-20261216_145821.wiglecsv"
