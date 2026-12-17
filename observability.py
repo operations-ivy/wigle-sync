@@ -48,6 +48,8 @@ class RunStats:
     # Not a format worth sending (see Settings.upload_extensions): archived, kept on the Pi.
     archived_kept: int = 0
     failed: int = 0
+    # Refused by the format check (wiglecsv.py): left on the Pi, unprocessed.
+    rejected: int = 0
     # Left on the Pi because WiGLE was unreachable (e.g. the internet was down). Not a failure.
     deferred: int = 0
     bytes_uploaded: int = 0
@@ -153,6 +155,11 @@ def push_metrics(stats: RunStats, finished_at: float, recount: Callable[[], dict
         "files_archived_stationary",
         "Sessions where the Pi never moved, archived without upload in the last run",
         stats.archived_stationary,
+    )
+    gauge(
+        "files_rejected",
+        "Files the format check refused, left on the Pi unprocessed, in the last run",
+        stats.rejected,
     )
     gauge(
         "files_already_uploaded",

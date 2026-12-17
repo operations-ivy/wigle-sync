@@ -3,8 +3,11 @@ place of Kafka (the real topic is checked on the cluster)."""
 
 from __future__ import annotations
 
+import json
 import shutil
 from unittest import mock
+
+import pytest
 
 import ledger as ledgers
 import sync
@@ -90,3 +93,41 @@ def test_an_unreachable_kafka_falls_back_to_no_ledger():
         assert isinstance(ledgers.open_ledger("kafka:9092"), ledgers.NullLedger)
         assert not ledgers.open_ledger("kafka:9092").available
     assert not ledgers.open_ledger(None).available
+
+
+def _records(*values):
+    return [
+        (f"key-{index}", None if value is None else json.dumps(value).encode()) for index, value in enumerate(values)
+    ]
+
+
+def test_capture_times_are_read_by_wigle_transaction():
+    records = _records(
+        {"state": "uploaded", "captured_at": 100.0, "wigle_results": {"transids": [{"transId": "T-1"}]}},
+        {"state": "uploaded", "wigle_results": {"transids": [{"transId": "T-2"}]}},  # from before captured_at
+        {"state": "uploaded", "captured_at": None, "wigle_results": {"transids": [{"transId": "T-3"}]}},
+        None,  # a tombstone
+    )
+    with mock.patch.object(ledgers, "Consumer"), mock.patch.object(ledgers, "read_topic", return_value=iter(records)):
+        assert ledgers.captured_times("kafka:9092") == {"T-1": 100.0}
+
+
+def test_a_garbled_ledger_record_is_skipped_not_raised():
+    records = [
+        ("bad-json", b"{not json"),
+        ("bad-shape", json.dumps({"captured_at": 5.0, "wigle_results": {"transids": ["T-x"]}}).encode()),
+        ("not-a-dict", json.dumps([1, 2]).encode()),
+        *_records({"captured_at": 7.0, "wigle_results": {"transids": [{"transId": "T-9"}]}}),
+    ]
+    with mock.patch.object(ledgers, "Consumer"), mock.patch.object(ledgers, "read_topic", return_value=iter(records)):
+        assert ledgers.captured_times("kafka:9092") == {"T-9": 7.0}
+
+
+def test_an_unreachable_kafka_raises_for_the_console_to_catch():
+    with (
+        mock.patch.object(ledgers, "Consumer") as consumer,
+        mock.patch.object(ledgers, "read_topic", side_effect=ledgers.KafkaException("down")),
+    ):
+        with pytest.raises(ledgers.KafkaException):
+            ledgers.captured_times("kafka:9092")
+    consumer.return_value.close.assert_called_once()

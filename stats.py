@@ -11,11 +11,12 @@ from datetime import datetime
 from datetime import timezone
 from typing import Any
 
-import requests
 import brick_observe
+import requests
 
 import console_metrics
 import detect
+import ledger
 from observability import DETECTIONS
 from observability import PI_HOST_PREFIX
 from sync import pi_is_online
@@ -228,6 +229,7 @@ def history() -> dict[str, Any]:
         "already_uploaded",
         "archived_kept",
         "failed",
+        "rejected",
         "deferred",
         "bytes_uploaded",
         "duration_seconds",
@@ -269,8 +271,10 @@ def after_action() -> dict[str, Any]:
 
 
 _UPLOAD_NAME = re.compile(r"^\d+_(.+?\.(?:kismet|wiglecsv))")
-# Kismet names each session for its start time, in UTC.
+# Before the ledger carried capture times, the console read them from Kismet's
+# names (its session's start, in UTC); kept for those older uploads only.
 _KISMET_START = re.compile(r"^Kismet-(\d{8}-\d{2}-\d{2}-\d{2})")
+KAFKA_BOOTSTRAP = os.environ.get("KAFKA_BOOTSTRAP")
 
 
 def _iso_to_epoch(value: str | None) -> float | None:
@@ -281,8 +285,21 @@ def _iso_to_epoch(value: str | None) -> float | None:
         return None
 
 
+def _captured_times() -> dict[str, float]:
+    """The ledger's capture times by transaction id; none without Kafka. A
+    Kafka that can't be read only leaves the Captured column blank."""
+    if not KAFKA_BOOTSTRAP:
+        return {}
+    try:
+        return ledger.captured_times(KAFKA_BOOTSTRAP)
+    except Exception as error:  # any Kafka failure: WiGLE's panel must still render
+        log.warning("Capture times unreadable from the ledger", error=str(error))
+        return {}
+
+
 def _captured_at(name: str | None) -> float | None:
-    """When the Kismet session in this file started, from its name."""
+    """When an upload from before the ledger's capture times was captured, from
+    a Kismet name; None for any other name."""
     match = _KISMET_START.match(name or "")
     if not match:
         return None
@@ -304,6 +321,7 @@ def _wigle() -> dict[str, Any]:
     trans.raise_for_status()
 
     s = stats.json()["statistics"]
+    captured = _captured_times()
     uploads = []
     for t in trans.json().get("results", []):
         match = _UPLOAD_NAME.match(t.get("fileName") or "")
@@ -318,7 +336,7 @@ def _wigle() -> dict[str, Any]:
                 "new_gps": t.get("discoveredGps"),
                 "total_gps": t.get("totalGps"),
                 "queued_at": _iso_to_epoch(t.get("firstTime")),
-                "captured_at": _captured_at(name),
+                "captured_at": captured.get(t["transid"]) or _captured_at(name),
             }
         )
     return {

@@ -27,11 +27,14 @@ from observability import RunStats
 from tests.fake_pi import FakePi
 from tests.fake_pi import FakeWigle
 
-HEADER = "WigleWifi-1.4,appRelease=Kismet\nMAC,SSID,AuthMode,FirstSeen,Channel,RSSI,CurrentLatitude,CurrentLongitude\n"
+HEADER = (
+    "WigleWifi-1.4,appRelease=Kismet\n"
+    "MAC,SSID,AuthMode,FirstSeen,Channel,RSSI,CurrentLatitude,CurrentLongitude,AltitudeMeters,AccuracyMeters,Type\n"
+)
 # A drive: two sightings about 1 km apart (a session that never moves is never uploaded, #26).
 ROW = (
-    "aa:bb:cc:dd:ee:ff,test-net,[WPA2],2026-10-09 21:15:02,6,-70,40.0,-75.0\n"
-    "aa:bb:cc:dd:ee:fe,test-net-2,[WPA2],2026-10-09 21:16:02,6,-70,40.01,-75.0\n"
+    "aa:bb:cc:dd:ee:ff,test-net,[WPA2],2026-10-09 21:15:02,6,-70,40.0,-75.0,0,0,WIFI\n"
+    "aa:bb:cc:dd:ee:fe,test-net-2,[WPA2],2026-10-09 21:16:02,6,-70,40.01,-75.0,0,0,WIFI\n"
 )
 
 
@@ -103,7 +106,7 @@ def test_a_drive_is_uploaded_as_wiglecsv_and_everything_else_archived(world):
 
 def test_surveillance_devices_on_a_drive_are_counted(world):
     kismet, settings, wigle = world
-    flock = "12:34:56:78:9a:bc,Flock-A1B2C3,[WPA2],2026-10-09 21:15:02,6,-70,40.0,-75.0\n"
+    flock = "12:34:56:78:9a:bc,Flock-A1B2C3,[WPA2],2026-10-09 21:15:02,6,-70,40.0,-75.0,0,0,WIFI\n"
     put(kismet, "Kismet-A.wiglecsv", HEADER + ROW + flock)
     stats = RunStats()
     sync.run(settings, stats)

@@ -120,9 +120,20 @@ def test_kismet_dbs_are_archived_on_the_pi_without_download_or_upload():
     assert (stats.archived_kept, stats.uploaded) == (1, 0)
 
 
+# A full header, and rows that pass the format check (wiglecsv.py).
+FULL_HEADER = (
+    "WigleWifi-1.4,appRelease=Kismet\n"
+    "MAC,SSID,AuthMode,FirstSeen,Channel,RSSI,CurrentLatitude,CurrentLongitude,AltitudeMeters,AccuracyMeters,Type\n"
+)
+
+
+def _row(mac, ssid, lat=40.0):
+    return f"{mac},{ssid},[ESS],2026-10-23 00:00:00,6,-60,{lat},-75.0,0,0,WIFI\n"
+
+
 def test_wiglecsv_is_still_uploaded(tmp_path):
     csv = tmp_path / "Kismet-1.wiglecsv"
-    csv.write_text("WigleWifi-1.4\nMAC,SSID\naa:bb:cc:dd:ee:ff,x\n")
+    csv.write_text(FULL_HEADER + _row("aa:bb:cc:dd:ee:ff", "x") + _row("aa:bb:cc:dd:ee:fe", "y", lat=40.01))
     pi, wigle, stats = mock.Mock(), mock.Mock(), RunStats()
     pi.download.return_value = csv
     wigle.upload.return_value = {"results": []}
@@ -208,7 +219,8 @@ def test_an_ssid_that_isnt_utf8_survives_the_rewrite(tmp_path):
 
 def test_sync_file_uploads_without_the_own_radios(tmp_path):
     csv = tmp_path / "Kismet-1.wiglecsv"
-    csv.write_text("WigleWifi-1.4\nMAC,SSID\nb8:27:eb:00:00:01,car\naa:bb:cc:dd:ee:ff,x\n")
+    kept = _row("aa:bb:cc:dd:ee:ff", "x") + _row("aa:bb:cc:dd:ee:fe", "y", lat=40.01)
+    csv.write_text(FULL_HEADER + _row("b8:27:eb:00:00:01", "car") + kept)
     pi, wigle, stats = mock.Mock(), mock.Mock(), RunStats()
     pi.download.return_value = csv
     uploaded = []
@@ -220,7 +232,7 @@ def test_sync_file_uploads_without_the_own_radios(tmp_path):
     wigle.upload.side_effect = fake_upload
     remote = RemoteFile(csv.name, f"/r/{csv.name}", csv.stat().st_size, 0)
     sync_file(pi, wigle, remote, _settings(), stats, own_radios=frozenset({"b8:27:eb:00:00:01"}))
-    assert uploaded == ["WigleWifi-1.4\nMAC,SSID\naa:bb:cc:dd:ee:ff,x\n"]
+    assert uploaded == [FULL_HEADER + kept]
 
 
 def test_every_pi_is_synced_and_one_failing_does_not_stop_the_next():
@@ -319,7 +331,8 @@ def test_a_friendly_list_that_cant_be_read_stops_the_run(tmp_path):
 
 def test_sync_file_leaves_friendly_networks_out(tmp_path):
     csv = tmp_path / "Ragnar-1.wiglecsv"
-    csv.write_text("WigleWifi-1.4\nMAC,SSID\n02:00:00:00:00:01,Next Door\naa:bb:cc:dd:ee:ff,x\n")
+    kept = _row("aa:bb:cc:dd:ee:ff", "x") + _row("aa:bb:cc:dd:ee:fe", "y", lat=40.01)
+    csv.write_text(FULL_HEADER + _row("02:00:00:00:00:01", "Next Door") + kept)
     pi, wigle, stats = mock.Mock(), mock.Mock(), RunStats()
     pi.download.return_value = csv
     uploaded = []
@@ -331,4 +344,4 @@ def test_sync_file_leaves_friendly_networks_out(tmp_path):
     wigle.upload.side_effect = fake_upload
     remote = RemoteFile(csv.name, f"/r/{csv.name}", csv.stat().st_size, 0)
     sync_file(pi, wigle, remote, _settings(compress=False, friendly_ssids=frozenset({"Next Door"})), stats)
-    assert uploaded == ["WigleWifi-1.4\nMAC,SSID\naa:bb:cc:dd:ee:ff,x\n"]
+    assert uploaded == [FULL_HEADER + kept]

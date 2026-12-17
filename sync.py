@@ -23,6 +23,7 @@ import detect
 import follows
 import ledger as ledgers
 import report
+import wiglecsv
 from config import Settings
 from observability import BYTES_TOTAL
 from observability import push_metrics
@@ -166,6 +167,23 @@ def check_follows(pi: PiClient, watch: follows.NullFollows, own_radios: frozense
     )
 
 
+def gate(path: Path, name: str) -> wiglecsv.Verdict:
+    """wiglecsv.check() on a downloaded file, failing closed: a check that
+    breaks refuses the file. A refused file is left on the Pi, unprocessed,
+    for the user to look at; the end of a write cut short is trimmed off."""
+    try:
+        verdict = wiglecsv.check(path)
+        if verdict.accepted and verdict.cut_off:
+            wiglecsv.trim(path, verdict.cut_off)
+            log.info("Left the end of a write cut short out of the upload", file=name, lines=verdict.cut_off)
+    except Exception as error:
+        log.exception("The format check broke, so the file isn't trusted; left on the Pi", file=name)
+        return wiglecsv.Verdict(problems=(f"the check failed: {type(error).__name__}",))
+    if not verdict.accepted:
+        log.error("Not a WiGLE CSV that's safe to process; left on the Pi", file=name, problems=list(verdict.problems))
+    return verdict
+
+
 def pi_is_online(host: str, port: int, timeout: float) -> bool:
     try:
         with socket.create_connection((host, port), timeout=timeout):
@@ -205,6 +223,17 @@ def sync_file(
         if remote_file.journal_name:
             with tracer.start_as_current_span("kismet.recover"):
                 recover_kismet_db(local_path)
+
+        # The gate (wiglecsv.py): before any step reads it, is it fit to process?
+        verdict = wiglecsv.Verdict()
+        if local_path.suffix == ".wiglecsv":
+            with tracer.start_as_current_span("wiglecsv.check"):
+                verdict = gate(local_path, remote_file.name)
+            if not verdict.accepted:
+                span.set_attribute("sync.outcome", "rejected")
+                stats.rejected += 1
+                return
+            span.set_attribute("wiglecsv.rows", verdict.rows)
 
         if not has_observations(local_path):
             span.set_attribute("sync.outcome", "archived_empty")
@@ -276,7 +305,14 @@ def sync_file(
         with tracer.start_as_current_span("wigle.upload"):
             result = wigle.upload(upload_path)
         # Recorded before archiving: a crash between the two must not upload it twice.
-        ledger.record(key, "uploaded", file=remote_file.name, bytes=upload_size, wigle_results=result.get("results"))
+        ledger.record(
+            key,
+            "uploaded",
+            file=remote_file.name,
+            bytes=upload_size,
+            captured_at=verdict.captured_at,
+            wigle_results=result.get("results"),
+        )
         with tracer.start_as_current_span("pi.archive"):
             pi.archive(remote_file)
 
@@ -287,6 +323,7 @@ def sync_file(
             "Uploaded to WiGLE",
             file=remote_file.name,
             bytes=upload_size,
+            captured_at=verdict.captured_at,
             # WiGLE returns the transaction id(s) in `results`; log it whole rather than
             # guess at the field shape.
             wigle_results=result.get("results"),

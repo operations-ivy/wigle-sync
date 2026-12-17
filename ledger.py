@@ -159,6 +159,36 @@ class Ledger(NullLedger):
         self._consumer.close()
 
 
+def captured_times(bootstrap: str, topic: str = TOPIC, timeout: float = 15.0) -> dict[str, float]:
+    """When each uploaded drive was captured, by WiGLE transaction id (the
+    console's Captured column): the captured_at the sync records from the
+    file's data. Uploads recorded before it did have none. Raises
+    KafkaException or TimeoutError when Kafka can't be read."""
+    consumer = Consumer(
+        {
+            "bootstrap.servers": bootstrap,
+            "group.id": "wigle-console-ledger",
+            "enable.auto.commit": False,
+            "enable.partition.eof": True,
+        },
+        logger=KAFKA_LOG,
+    )
+    times: dict[str, float] = {}
+    try:
+        for key, value in read_topic(consumer, topic, timeout):
+            try:
+                record = json.loads(value) if value else {}
+                captured = record.get("captured_at")
+                transids = (record.get("wigle_results") or {}).get("transids") or []
+                if isinstance(captured, (int, float)):
+                    times.update({trans["transId"]: float(captured) for trans in transids if trans.get("transId")})
+            except (ValueError, TypeError, AttributeError, KeyError):
+                log.warning("Unreadable ledger record, ignoring it", key=key)
+    finally:
+        consumer.close()
+    return times
+
+
 def open_ledger(bootstrap: str | None, topic: str = TOPIC) -> NullLedger:
     """The ledger, loaded, or a NullLedger when it's unset or can't be read."""
     if not bootstrap:
