@@ -110,8 +110,23 @@ def test_rtc_ahead_sets_the_clock_at_boot():
     assert pw.rtc_action(T0, rtc, T0, False, None, 3600) == "rtc2pi"
 
 
-def test_rtc_that_lost_power_is_ignored():
-    assert pw.rtc_action(T0, datetime(2000, 1, 1, tzinfo=UTC), T0, False, None, 3600) is None
+@pytest.mark.parametrize(
+    "rtc",
+    [datetime(2000, 1, 1, tzinfo=UTC), datetime(2147, 10, 1, 21, 1, 34, tzinfo=UTC), T0 + timedelta(days=366)],
+    ids=["reset to 2000", "reset to 2147", "over a year ahead"],
+)
+def test_rtc_that_lost_power_is_ignored(rtc):
+    assert pw.rtc_action(T0, rtc, T0, False, None, 3600) is None
+    assert pw.rtc_action(T0, rtc, None, False, None, 3600) is None
+
+
+def test_rtc_almost_a_year_ahead_still_sets_the_clock():
+    assert pw.rtc_action(T0, T0 + timedelta(days=364), T0, False, None, 3600) == "rtc2pi"
+
+
+def test_rtc_cap_is_measured_from_the_saved_time_when_the_clock_is_behind():
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+    assert pw.rtc_action(epoch, T0 + timedelta(days=3), T0, False, None, 3600) == "rtc2pi"
 
 
 @pytest.mark.parametrize(
