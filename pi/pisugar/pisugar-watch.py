@@ -18,7 +18,8 @@ socket only, never on the network.
   is set lower still, as a backstop for this service failing.
 - `--rtc-load` (pisugar-rtc-load.service, once at boot, before chrony and
   Kismet): with no network or GPS yet, sets the clock from the RTC when the
-  RTC is ahead of it (fake-hwclock's saved time is the clock's floor).
+  RTC is ahead of it (fake-hwclock's saved time is the clock's floor), but
+  not implausibly far ahead.
   While running, once chrony has the real time, the RTC is set from it
   hourly so it never drifts far.
 
@@ -36,6 +37,7 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from datetime import timedelta
 from datetime import UTC
 from pathlib import Path
 
@@ -58,6 +60,9 @@ DEFAULTS = {
     "rtc_write_every": 3600,
 }
 RTC_TOLERANCE = 2.0  # seconds: an RTC this close to the clock is left alone
+# An RTC further ahead than this is junk, not a long time off: brick69's
+# reset RTC read 2147-10-01 (2026-12-21).
+RTC_MAX_AHEAD = timedelta(days=365)
 
 
 @dataclass(frozen=True)
@@ -178,8 +183,9 @@ def rtc_action(
     The clock is trusted once chrony has synced it (internet or GPS); then the
     RTC is written when it's off by more than RTC_TOLERANCE or hasn't been
     written for `every` seconds. Before that, the RTC is trusted only ahead of
-    both the clock and fake-hwclock's saved time: an RTC that lost power reads
-    some date in 2000, and must never pull the clock back."""
+    both the clock and fake-hwclock's saved time, and by no more than
+    RTC_MAX_AHEAD: an RTC that lost power reads some date in 2000, or in 2147,
+    and must never move the clock."""
     if synced:
         off = rtc is None or abs((rtc - clock).total_seconds()) > RTC_TOLERANCE
         if off or since_write is None or since_write >= every:
@@ -188,6 +194,8 @@ def rtc_action(
     if rtc is None:
         return None
     if floor is not None and rtc < floor:
+        return None
+    if rtc - max(clock, floor or clock) > RTC_MAX_AHEAD:
         return None
     if (rtc - clock).total_seconds() > RTC_TOLERANCE:
         return "rtc2pi"
