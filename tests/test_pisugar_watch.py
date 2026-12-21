@@ -124,6 +124,11 @@ def test_rtc_almost_a_year_ahead_still_sets_the_clock():
     assert pw.rtc_action(T0, T0 + timedelta(days=364), T0, False, None, 3600) == "rtc2pi"
 
 
+def test_rtc_cap_is_measured_from_the_saved_time_when_the_clock_is_behind():
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+    assert pw.rtc_action(epoch, T0 + timedelta(days=3), T0, False, None, 3600) == "rtc2pi"
+
+
 @pytest.mark.parametrize(
     "rtc",
     [T0 - timedelta(hours=1), T0 + timedelta(seconds=1), None],
