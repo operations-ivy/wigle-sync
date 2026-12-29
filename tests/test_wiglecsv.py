@@ -159,6 +159,42 @@ def test_an_unreadable_file_is_refused_not_raised(tmp_path):
     assert not verdict.accepted and verdict.problems[0].startswith("unreadable")
 
 
+# Kismet 2026-10-R1: 14 columns in the header, 12 fields in a Wi-Fi row, 14 in a Bluetooth one.
+KISMET_HEADER = (
+    "WigleWifi-1.6,appRelease=Kismet202610R1,model=Kismet,release=2026.10.R1,device=kismet,display=kismet,"
+    "board=kismet,brand=Kismet,star=Sol,body=3,subBody=0\n"
+    "MAC,SSID,AuthMode,FirstSeen,Channel,Frequency,RSSI,CurrentLatitude,CurrentLongitude,"
+    "AltitudeMeters,AccuracyMeters,RCOIs,MfgrId,Type\n"
+)
+KISMET_WIFI = '02:00:00:00:00:04,"a, b",[ESS],2026-12-16 21:05:00,149,5745000,-48,40.0,-75.0,0.000000,0,WIFI\n'
+KISMET_WIFI_FILLED = KISMET_WIFI.replace(",0,WIFI\n", ",0,,,WIFI\n")
+KISMET_BLE = "02:00:00:00:00:05,,Misc [LE],2026-12-16 21:06:00,0,,-64,40.01,-75.0,0.000000,0,,,BLE\n"
+
+
+def test_the_columns_kismet_leaves_out_of_wifi_rows_are_put_back(tmp_path):
+    path = tmp_path / "kismet.wiglecsv"
+    path.write_text(KISMET_HEADER + KISMET_WIFI + KISMET_BLE)
+    verdict = wiglecsv.check(path)
+    assert verdict.accepted and verdict.rows == 2 and verdict.omitted == 1
+    wiglecsv.fill_omitted(path)
+    assert path.read_text() == KISMET_HEADER + KISMET_WIFI_FILLED + KISMET_BLE
+    assert wiglecsv.check(path).omitted == 0
+
+
+@pytest.mark.parametrize(
+    ("row", "problem"),
+    [
+        (KISMET_WIFI.replace(",0,WIFI", ",WIFI"), "the wrong number of fields"),
+        (KISMET_WIFI.replace(",0,WIFI", ",0,,WIFI"), "the wrong number of fields"),
+        (KISMET_WIFI.replace(",WIFI", ",WIFIX"), "an unknown Type"),
+        (KISMET_WIFI.replace(",-48,", ",loud,"), "RSSI"),
+    ],
+)
+def test_a_kismet_row_wrong_in_any_other_way_is_still_refused(tmp_path, row, problem):
+    verdict = _check(tmp_path, KISMET_HEADER + KISMET_WIFI + row + KISMET_BLE)
+    assert not verdict.accepted and problem in verdict.problems[0]
+
+
 # The gate in sync_file.
 
 
@@ -204,6 +240,18 @@ def test_a_trim_that_breaks_refuses_the_file(tmp_path):
 def test_the_cut_off_tail_never_reaches_wigle(tmp_path):
     _, _, stats, uploaded = _sync(tmp_path, HEADER + WIFI + BT + "\0" * 20)
     assert stats.uploaded == 1 and uploaded == [HEADER + WIFI + BT]
+
+
+def test_wigle_gets_kismets_rows_whole(tmp_path):
+    _, _, stats, uploaded = _sync(tmp_path, KISMET_HEADER + KISMET_WIFI + KISMET_BLE + "\0" * 20)
+    assert stats.uploaded == 1 and uploaded == [KISMET_HEADER + KISMET_WIFI_FILLED + KISMET_BLE]
+
+
+def test_a_fill_that_breaks_refuses_the_file(tmp_path):
+    with mock.patch("wiglecsv.fill_omitted", side_effect=OSError("disk full")):
+        _, wigle, stats, _ = _sync(tmp_path, KISMET_HEADER + KISMET_WIFI + KISMET_BLE)
+    wigle.upload.assert_not_called()
+    assert stats.rejected == 1
 
 
 def test_the_capture_time_from_the_data_goes_in_the_ledger(tmp_path):

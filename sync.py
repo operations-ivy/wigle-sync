@@ -170,13 +170,17 @@ def check_follows(pi: PiClient, watch: follows.NullFollows, own_radios: frozense
 def gate(path: Path, name: str) -> wiglecsv.Verdict:
     """wiglecsv.check() on a downloaded file, failing closed: a check that
     breaks refuses the file. A refused file is left on the Pi, unprocessed,
-    for the user to look at; the end of a write cut short is trimmed off,
-    inside the same guard, so a trim that breaks refuses the file too."""
+    for the user to look at; the end of a write cut short is trimmed off and
+    the columns Kismet leaves out are put back, inside the same guard, so a
+    trim or a fill that breaks refuses the file too."""
     try:
         verdict = wiglecsv.check(path)
         if verdict.accepted and verdict.cut_off:
             wiglecsv.trim(path, verdict.cut_off)
             log.info("Left the end of a write cut short out of the upload", file=name, lines=verdict.cut_off)
+        if verdict.accepted and verdict.omitted:
+            wiglecsv.fill_omitted(path)
+            log.info("Put back the blank columns Kismet leaves out", file=name, rows=verdict.omitted)
     except Exception as error:
         log.exception("The format check broke, so the file isn't trusted; left on the Pi", file=name)
         return wiglecsv.Verdict(problems=(f"the check failed: {type(error).__name__}",))

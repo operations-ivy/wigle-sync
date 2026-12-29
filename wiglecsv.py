@@ -10,7 +10,9 @@ What a file is held to is in wiglecsv_rules.py: its layout, its header and
 every row, each a table of rules. A file that breaks one is refused. One
 exception: the last lines of a write cut short (power pulled mid-drive leaves
 a half line or NUL padding) are only counted, and left out of the upload by
-trim().
+trim(). And one known quirk is put right instead of refused: Kismet's Wi-Fi rows
+leave out two columns its header names (rules.OMITTED_COLUMNS). They're counted
+too, and fill_omitted() writes the blanks back in.
 
 Problems name line numbers and what's wrong, never a value: SSIDs and MACs
 don't belong in the logs.
@@ -46,6 +48,8 @@ class Verdict:
     captured_at: float | None = None
     # Lines at the end from a write cut short, to leave out (trim()).
     cut_off: int = 0
+    # Rows without the columns Kismet leaves out, to put back (fill_omitted()).
+    omitted: int = 0
 
     @property
     def accepted(self) -> bool:
@@ -87,10 +91,30 @@ def _header(lines: list[str]) -> list[str]:
     return _demand([name.strip() for name in header], rules.HEADER_RULES)
 
 
+def _omits_columns(fields: list[str], header: list[str]) -> bool:
+    """A row Kismet left OMITTED_COLUMNS out of: they come right before Type,
+    the last column, and the row is short by exactly those."""
+    omitted = rules.OMITTED_COLUMNS
+    return tuple(header[-len(omitted) - 1 :]) == (*omitted, "Type") and len(fields) == len(header) - len(omitted)
+
+
+def _filled(line: str) -> str:
+    """The line with OMITTED_COLUMNS put back, blank, before its last field (Type)."""
+    before, last = line.rsplit(",", 1)
+    return ",".join((before, *("" for _ in rules.OMITTED_COLUMNS), last))
+
+
+def _fields(line: str) -> list[str]:
+    return next(csv.reader([line]), [])
+
+
 def _row(line: str, header: list[str]) -> Row:
     """The line as a row of the header's columns, once it keeps every rule."""
     try:
-        row = dict(zip(header, next(csv.reader([line]), []), strict=True))
+        fields = _fields(line)
+        if _omits_columns(fields, header):
+            fields = _fields(_filled(line))
+        row = dict(zip(header, fields, strict=True))
     except csv.Error as error:
         raise Broken(("unreadable CSV",)) from error
     except ValueError as error:  # zip(strict=True): not as many fields as columns
@@ -141,6 +165,7 @@ def check(path: Path) -> Verdict:
     rows = lines[2:]
     bad: list[tuple[int, str]] = []
     first_seen: list[str] = []
+    omitted = 0
     # One line at a time, not one reader over the file: a line number then
     # always names the line on disk, which is what a problem must point to.
     for line_number, line in enumerate(rows, start=3):
@@ -148,6 +173,8 @@ def check(path: Path) -> Verdict:
             first_seen.append(_row(line, header)["FirstSeen"])
         except Broken as broken:
             bad.append((line_number, broken.problems[0]))
+        else:
+            omitted += _omits_columns(_fields(line), header)
 
     cut_off = _cut_off([line_number for line_number, _ in bad], lines)
     # The times are all in the padded shape (rules.TIME_SHAPE): the earliest is the smallest.
@@ -157,6 +184,7 @@ def check(path: Path) -> Verdict:
         rows=len(rows) - cut_off,
         captured_at=None if earliest is None else rules.utc(earliest),
         cut_off=cut_off,
+        omitted=omitted,
     )
 
 
@@ -166,3 +194,12 @@ def trim(path: Path, lines: int) -> None:
         return
     kept = path.read_text(encoding="utf-8", errors="surrogateescape").splitlines(keepends=True)[:-lines]
     path.write_text("".join(kept), encoding="utf-8", errors="surrogateescape")
+
+
+def fill_omitted(path: Path) -> None:
+    """Put the columns Kismet left out (check()'s omitted) back in, blank, so
+    every row lines up with the header for whatever reads the file next."""
+    lines = path.read_text(encoding="utf-8", errors="surrogateescape").splitlines(keepends=True)
+    header = _header(lines)
+    filled = [_filled(line) if _omits_columns(_fields(line), header) else line for line in lines[2:]]
+    path.write_text("".join(lines[:2] + filled), encoding="utf-8", errors="surrogateescape")
