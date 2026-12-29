@@ -44,6 +44,10 @@ REQUIRED_COLUMNS = (
     "AccuracyMeters",
     "Type",
 )
+# Kismet 2026-10-R1 names these in its header and leaves them out of its Wi-Fi
+# rows altogether (its Bluetooth rows have them, blank), so Type, the last
+# column, lands under RCOIs. Nothing is lost: wiglecsv.py puts them back, blank.
+OMITTED_COLUMNS = ("RCOIs", "MfgrId")
 # WiGLE's row types. Cell rows carry a network id, not a MAC, in the MAC column.
 TYPES = frozenset({"WIFI", "BT", "BLE", "GSM", "CDMA", "WCDMA", "LTE", "NR"})
 MAC_TYPES = frozenset({"WIFI", "BT", "BLE"})
