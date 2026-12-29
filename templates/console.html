@@ -447,7 +447,9 @@ details.panel > summary:focus-visible{ outline:2px solid var(--cyan); outline-of
     if (u.percent_done >= 100 || u.status === "D") return '<span class="verdict ok">done</span>';
     if (u.status === "W") return '<span class="verdict idle">queued</span>';
     if (u.status === "E") return '<span class="verdict bad">rejected</span>';
-    return '<span class="verdict info">' + Math.round(u.percent_done || 0) + '%</span>';
+    // WiGLE's steps between queued and done; it reports 0% through most of them.
+    var percent = Math.round(u.percent_done || 0);
+    return '<span class="verdict info">' + (percent > 0 ? percent + "%" : "processing") + '</span>';
   }
 
   function renderWigle(d){

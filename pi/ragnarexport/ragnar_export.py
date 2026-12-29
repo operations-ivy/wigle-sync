@@ -3,10 +3,12 @@
 
 Ragnar keeps each wardrive as a SQLite session and makes its WiGLE CSV only
 when its web API is asked. This writes each finished session, once, to
-OUT_DIR as Ragnar-<session id>.wiglecsv, where wigle-sync collects it over
+OUT_DIR as Ragnar-<when it started>.wiglecsv, where wigle-sync collects it over
 SFTP like a Kismet log and moves it to OUT_DIR/uploaded once it's sent. The
-sessions already written are listed in STATE, so an archived one is never
-written again. The live session (status's session_id) is left for a later
+start comes from the data (drive_name), not the session id: that's the Pi's
+clock when the session began, days behind after a boot with no network. The
+sessions already written are listed in STATE by id, so an archived one is never
+written again, whatever its file is called. The live session (status's session_id) is left for a later
 run. Run by ragnar-export.timer.
 
 Each run also keeps Ragnar's own uploads off (keep_uploads_off): its
@@ -23,6 +25,7 @@ Settings come from the environment (the unit's EnvironmentFile):
 
 from __future__ import annotations
 
+import csv
 import json
 import logging
 import os
@@ -31,6 +34,8 @@ import sys
 import tempfile
 import urllib.request
 from collections.abc import Iterable
+from datetime import datetime
+from datetime import timezone
 from pathlib import Path
 
 log = logging.getLogger("ragnar-export")
@@ -106,11 +111,34 @@ def read_state(path: Path) -> set[str]:
         return set()
 
 
+def started_at(content: bytes) -> datetime | None:
+    """The earliest FirstSeen (UTC) in a WiGLE CSV; None when no row has one."""
+    lines = content.decode("utf-8", errors="replace").splitlines()
+    times = []
+    for row in csv.DictReader(lines[1:]):  # after WiGLE's pre-header
+        try:
+            times.append(datetime.strptime(row.get("FirstSeen") or "", "%Y-%m-%d %H:%M:%S"))
+        except ValueError:
+            continue
+    return min(times).replace(tzinfo=timezone.utc) if times else None
+
+
+def drive_name(session_id: str, content: bytes, out_dir: Path) -> str:
+    """Ragnar-<start>.wiglecsv, the start in local time like Ragnar's own ids.
+    The session id instead when no row says when, or when that name is taken
+    here or in uploaded/, so one drive never replaces another."""
+    start = started_at(content)
+    name = f"Ragnar-{start.astimezone():%Y%m%d_%H%M%S}.wiglecsv" if start else None
+    if name and not any((folder / name).exists() for folder in (out_dir, out_dir / "uploaded")):
+        return name
+    return f"Ragnar-{session_id}.wiglecsv"
+
+
 def write_csv(session_id: str, content: bytes, out_dir: Path, tmp_dir: Path) -> Path:
     """Write the CSV whole and then rename it in, so wigle-sync never sees half a file."""
     if not content.startswith(b"WigleWifi"):
         raise ValueError(f"session {session_id}: not a WiGLE CSV ({content[:40]!r})")
-    target = out_dir / f"Ragnar-{session_id}.wiglecsv"
+    target = out_dir / drive_name(session_id, content, out_dir)
     with tempfile.NamedTemporaryFile(dir=tmp_dir, delete=False) as tmp:
         tmp_path = Path(tmp.name)
     try:
