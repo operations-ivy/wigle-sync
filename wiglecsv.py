@@ -81,11 +81,15 @@ def _read(path: Path) -> list[str]:
         raise Broken((f"unreadable: {error.strerror or error}",)) from error
 
 
+def _fields(line: str) -> list[str]:
+    return next(csv.reader([line]), [])
+
+
 def _header(lines: list[str]) -> list[str]:
     """The column names, once the layout and the header keep their rules."""
     _demand(lines, rules.LAYOUT_RULES)
     try:
-        header = next(csv.reader([lines[1]]), [])
+        header = _fields(lines[1])
     except csv.Error as error:
         raise Broken(("line 2 isn't a readable CSV header",)) from error
     return _demand([name.strip() for name in header], rules.HEADER_RULES)
@@ -104,22 +108,20 @@ def _filled(line: str) -> str:
     return ",".join((before, *("" for _ in rules.OMITTED_COLUMNS), last))
 
 
-def _fields(line: str) -> list[str]:
-    return next(csv.reader([line]), [])
-
-
-def _row(line: str, header: list[str]) -> Row:
-    """The line as a row of the header's columns, once it keeps every rule."""
+def _row(line: str, header: list[str]) -> tuple[Row, bool]:
+    """The line as a row of the header's columns, once it keeps every rule, and
+    whether Kismet left OMITTED_COLUMNS out of it."""
     try:
         fields = _fields(line)
-        if _omits_columns(fields, header):
+        omits = _omits_columns(fields, header)
+        if omits:
             fields = _fields(_filled(line))
         row = dict(zip(header, fields, strict=True))
     except csv.Error as error:
         raise Broken(("unreadable CSV",)) from error
     except ValueError as error:  # zip(strict=True): not as many fields as columns
         raise Broken(("the wrong number of fields",)) from error
-    return _demand(row, rules.ROW_RULES)
+    return _demand(row, rules.ROW_RULES), omits
 
 
 def _cut_short(line: str, last: bool) -> bool:
@@ -170,11 +172,12 @@ def check(path: Path) -> Verdict:
     # always names the line on disk, which is what a problem must point to.
     for line_number, line in enumerate(rows, start=3):
         try:
-            first_seen.append(_row(line, header)["FirstSeen"])
+            row, omits = _row(line, header)
         except Broken as broken:
             bad.append((line_number, broken.problems[0]))
         else:
-            omitted += _omits_columns(_fields(line), header)
+            first_seen.append(row["FirstSeen"])
+            omitted += omits
 
     cut_off = _cut_off([line_number for line_number, _ in bad], lines)
     # The times are all in the padded shape (rules.TIME_SHAPE): the earliest is the smallest.
