@@ -229,8 +229,10 @@ ssh-keyscan -t ed25519 bigragnar | sed "s/^bigragnar /bigragnar,192.168.1.230 /"
 [Ragnar](https://github.com/PierreGode/Ragnar) has no Kismet: it keeps each
 wardrive as a SQLite session and builds its WiGLE CSV only when its web API is
 asked. `pi/ragnarexport` asks: `ragnar-export.timer` writes each finished
-session, once, to `/var/log/wardrive/Ragnar-<session>.wiglecsv` (the live one
-waits; one cut off by power loss counts as finished), and wigle-sync collects
+session, once, to `/var/log/wardrive/Ragnar-<start>.wiglecsv` (the live one
+waits; one cut off by power loss counts as finished). The start is the first
+sighting's time, not the session id's, which is wrong when the Pi's clock was
+behind as the drive began. wigle-sync collects
 it from there like a Kismet log: `PI_REMOTE_DIRS="bigragnar=/var/log/wardrive"`,
 archived to `/var/log/wardrive/uploaded`. Ragnar's own uploads stay off: each
 exporter run turns off its wardrive auto-upload (WiGLE, WDGWars, Wardrift), its
