@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import sys
 import time
@@ -69,6 +70,12 @@ def new_york(monkeypatch):
 def test_a_drive_is_named_by_its_first_sighting_not_a_clock_that_was_behind(tmp_path, new_york):
     target = ragnar_export.write_csv("20261220_155352", _drive(LATER, "", EARLIER), tmp_path, tmp_path)
     assert target.name == "Ragnar-20261229_102835.wiglecsv"
+
+
+def test_rows_that_cant_be_read_leave_the_session_id(tmp_path):
+    content = _drive(EARLIER) + b'"' + b"x" * (csv.field_size_limit() + 1)
+    target = ragnar_export.write_csv("20261220_155352", content, tmp_path, tmp_path)
+    assert target.name == "Ragnar-20261220_155352.wiglecsv"
 
 
 @pytest.mark.parametrize("folder", ["", "uploaded"])
@@ -151,7 +158,7 @@ def test_run_exports_once_and_keeps_uploads_off(tmp_path, monkeypatch, new_york)
     monkeypatch.setattr(ragnar_export, "OUT_DIR", tmp_path / "out")
     monkeypatch.setattr(ragnar_export, "STATE", tmp_path / "state" / "exported")
     assert ragnar_export.run() == 0
-    assert [f.name for f in (tmp_path / "out").iterdir()] == ["Ragnar-20261229_102835.wiglecsv"]
+    assert [path.name for path in (tmp_path / "out").iterdir()] == ["Ragnar-20261229_102835.wiglecsv"]
     (tmp_path / "out" / "Ragnar-20261229_102835.wiglecsv").unlink()  # wigle-sync archived it
     assert ragnar_export.run() == 0
     assert list((tmp_path / "out").iterdir()) == []

@@ -112,12 +112,17 @@ def read_state(path: Path) -> set[str]:
 
 
 def started_at(content: bytes) -> datetime | None:
-    """The earliest FirstSeen (UTC) in a WiGLE CSV; None when no row has one."""
+    """The earliest FirstSeen (UTC) in a WiGLE CSV; None when no row has one,
+    or the rows can't be read: a name is never worth holding up a drive for."""
     lines = content.decode("utf-8", errors="replace").splitlines()
+    try:
+        first_seen = [row.get("FirstSeen") or "" for row in csv.DictReader(lines[1:])]  # after WiGLE's pre-header
+    except csv.Error:
+        return None
     times = []
-    for row in csv.DictReader(lines[1:]):  # after WiGLE's pre-header
+    for seen in first_seen:
         try:
-            times.append(datetime.strptime(row.get("FirstSeen") or "", "%Y-%m-%d %H:%M:%S"))
+            times.append(datetime.strptime(seen, "%Y-%m-%d %H:%M:%S"))
         except ValueError:
             continue
     return min(times).replace(tzinfo=timezone.utc) if times else None
