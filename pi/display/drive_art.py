@@ -749,5 +749,5 @@ def draw_resting(screen: pygame.Surface, snap: Snapshot) -> None:
     screen.fill("#000000")
     minute = int(snap.now // 60)
     at = 130 + minute * 97 % (WIDTH - 260), 70 + minute * 61 % (HEIGHT - 140)
-    write(screen, time.strftime("%H:%M", time.localtime(snap.now)), at, 64, LINE_BRIGHT, anchor="center")
-    write(screen, "parked, tap to wake", (at[0], at[1] + 46), 18, LINE_BRIGHT, anchor="center")
+    write(screen, time.strftime("%H:%M", time.localtime(snap.now)), at, 64, DIM, anchor="center")
+    write(screen, "parked, tap to wake", (at[0], at[1] + 46), 18, DIM, anchor="center")

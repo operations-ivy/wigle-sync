@@ -179,6 +179,8 @@ dim clock until a tap or the next drive.
   the whole `config.txt`, the LEDs' and the PiSugar's lines with it. Its
   calibration is on lines of its own there: the firmware cuts a line at 98
   characters.
+- A black screen with the service running: SDL must use `opengles2` (set in the
+  unit). Its default renderer sends a black picture on this GPU, without an error.
 - `drive-display.service` draws with pygame over KMS/DRM, as `zaphod`: no
   desktop or browser. Its journal says when Kismet comes and goes and where taps
   land, never what was heard.

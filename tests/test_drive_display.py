@@ -351,3 +351,9 @@ def test_rests_only_parked_and_left_alone():
     assert not display.resting(parked, 5)
     assert not display.resting(display.demo_snapshot(), display.REST)
     assert not display.resting(data.Snapshot(), display.REST), "not knowing isn't being home"
+
+
+def test_the_unit_picks_the_renderer_that_shows_something():
+    """SDL's default one leaves brick69's screen black without an error."""
+    unit = (PI / "display" / "drive-display.service").read_text()
+    assert "SDL_RENDER_DRIVER=opengles2" in unit and "SDL_FRAMEBUFFER_ACCELERATION=opengles2" in unit
