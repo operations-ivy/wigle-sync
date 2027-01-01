@@ -82,6 +82,10 @@ spec:
                 # plain listener, inside the cluster. Unreachable is not a failure.
                 - name: KAFKA_BOOTSTRAP
                   value: "kafka-kafka-bootstrap.brick-kafka.svc.cluster.local:9092"
+                # The scans database: every archived drive it lacks is sent to it
+                # (scans_client.py). Unreachable is not a failure.
+                - name: SCANS_URL
+                  value: "http://wigle-scans.wigle.svc.cluster.local"
                 # Follows-me (#83, follows.py): home and the user's own devices are
                 # private, so they come from the Secret, both optional. Without
                 # FOLLOWS_HOME, home is where drives start.

@@ -1,0 +1,13 @@
+# Inside the cluster only: the console passes searches on, the sync sends drives.
+apiVersion: v1
+kind: Service
+metadata:
+  name: wigle-scans
+  namespace: wigle
+spec:
+  selector:
+    app: wigle-scans
+  ports:
+    - protocol: TCP
+      port: 80
+      targetPort: 5000

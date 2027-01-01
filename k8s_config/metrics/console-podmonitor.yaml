@@ -1,4 +1,5 @@
-# Prometheus scrapes wigle-console's /metrics (console_metrics.py). The sync
+# Prometheus scrapes /metrics on wigle-console (console_metrics.py) and
+# wigle-scans (scans_api.py). The sync
 # job's own metrics still go through the Pushgateway. Dashboard:
 # wigle-console-dashboard-configmap.yaml.
 apiVersion: monitoring.coreos.com/v1
@@ -8,8 +9,8 @@ metadata:
   namespace: wigle
 spec:
   selector:
-    matchLabels:
-      app: wigle-console
+    matchExpressions:
+    - {key: app, operator: In, values: [wigle-console, wigle-scans]}
   podMetricsEndpoints:
   - port: http
     path: /metrics

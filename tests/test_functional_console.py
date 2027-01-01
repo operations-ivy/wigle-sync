@@ -205,3 +205,34 @@ def test_follows_me_shows_the_syncs_newest_list(client):
     latest = {"at": 1.0, "candidates": [{"mac": "0C:11:22:33:44:55"}]}
     with mock.patch.object(console, "_follows", latest):
         assert client.get("/api/status").get_json()["follows"] == latest
+
+
+def test_the_search_is_a_tab_beside_the_status(client):
+    page = client.get("/", headers={"Host": "wigle.brick.nozdormu.cloud"}).get_data(as_text=True)
+    order = [page.index(part) for part in ('href="#status"', 'href="#search"', 'id="tab-status"', 'id="tab-search"')]
+    assert order == sorted(order)
+    assert client.get("/static/search.js").status_code == 200
+
+
+def test_the_search_says_when_its_database_is_off_or_away(client):
+    import console
+
+    with mock.patch.object(console, "SCANS_URL", ""):
+        assert client.get("/api/scans/search?text=cafe").status_code == 503
+    with mock.patch.object(console, "SCANS_URL", "http://127.0.0.1:1"):
+        answer = client.get("/api/scans/summary")
+    assert answer.status_code == 502 and "isn't answering" in answer.get_json()["error"]
+
+
+def test_the_console_passes_searches_on_but_never_drives(client):
+    import console
+
+    with (
+        mock.patch.object(console, "SCANS_URL", "http://scans"),
+        mock.patch.object(console.requests, "get") as get,
+    ):
+        get.return_value = mock.Mock(content=b'{"total": 0}', status_code=200)
+        assert client.get("/api/scans/search?text=cafe&type=wifi").get_json() == {"total": 0}
+    assert get.call_args.args == ("http://scans/search",)
+    assert dict(get.call_args.kwargs["params"]) == {"text": "cafe", "type": "wifi"}
+    assert client.put("/api/scans/drives/brick69/A.wiglecsv", data=b"").status_code == 404

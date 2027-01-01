@@ -4,9 +4,11 @@ import gzip
 import os
 import threading
 import time
+from collections.abc import Mapping
 from urllib.parse import urlsplit
 
 import brick_observe
+import requests
 from flask import Flask
 from flask import jsonify
 from flask import render_template
@@ -20,12 +22,16 @@ import stats
 
 brick_observe.init("wigle-console")
 log = brick_observe.get_logger(__name__)
+# The scans database's service (scans_api.py), for the Search tab; unset, the tab says it's off.
+SCANS_URL = os.environ.get("SCANS_URL", "").rstrip("/")
+SCANS_TIMEOUT_S = 30
 brick_observe.instrument_requests(
     {
         "wigle.net": "wigle",
         urlsplit(stats.LOKI_URL).hostname: "loki",
         urlsplit(stats.PROMETHEUS_URL).hostname: "prometheus",
     }
+    | ({urlsplit(SCANS_URL).hostname: "scans"} if SCANS_URL else {})
 )
 
 app = Flask(__name__)
@@ -99,6 +105,34 @@ def api_atlas():
 @app.route("/api/status")
 def api_status():
     return jsonify({**stats.collect(), "follows": _follows})
+
+
+def _ask_scans(path: str, params: Mapping[str, str] | None = None) -> Response | tuple[Response, int]:
+    """wigle-scans' answer, passed on. Only what the Search tab needs has a
+    route here: adding drives stays inside the cluster."""
+    if not SCANS_URL:
+        return jsonify(error="the scans database isn't set up"), 503
+    try:
+        answer = requests.get(f"{SCANS_URL}{path}", params=params, timeout=SCANS_TIMEOUT_S)
+    except requests.RequestException as error:
+        log.warning("The scans database didn't answer", error=type(error).__name__)
+        return jsonify(error="the scans database isn't answering"), 502
+    return Response(answer.content, status=answer.status_code, mimetype="application/json")
+
+
+@app.get("/api/scans/summary")
+def api_scans_summary():
+    return _ask_scans("/summary")
+
+
+@app.get("/api/scans/search")
+def api_scans_search():
+    return _ask_scans("/search", params=request.args)
+
+
+@app.get("/api/scans/devices/<int:device_id>")
+def api_scans_device(device_id: int):
+    return _ask_scans(f"/devices/{device_id}")
 
 
 @app.route("/health")

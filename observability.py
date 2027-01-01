@@ -60,6 +60,8 @@ class RunStats:
     # the candidates counted (None when there was no check this run). Counts only.
     sightings: int = 0
     follows_candidates: int | None = None
+    # Drives sent to the scans database (scans_client.py).
+    scans_indexed: int = 0
 
     @property
     def succeeded(self) -> bool:
@@ -175,6 +177,7 @@ def push_metrics(stats: RunStats, finished_at: float, recount: Callable[[], dict
     gauge("files_deferred", "Files left on the Pi in the last run because WiGLE was unreachable", stats.deferred)
     gauge("bytes_uploaded", "Bytes (post-compression) uploaded to WiGLE in the last run", stats.bytes_uploaded)
     gauge("sightings_published", "Followable devices published from the last run's drives", stats.sightings)
+    gauge("scans_indexed", "Drives sent to the scans database in the last run", stats.scans_indexed)
     if stats.follows_candidates is not None:
         gauge("follows_candidates", "Follows-me candidates at the last check", stats.follows_candidates)
     if stats.pi_online:
