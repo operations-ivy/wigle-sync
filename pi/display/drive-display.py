@@ -14,10 +14,10 @@ clock; a tap, or Kismet starting, brings the dashboard back.
 
 from __future__ import annotations
 
+import argparse
 import dataclasses
 import os
 import socket
-import sys
 import time
 from pathlib import Path
 
@@ -43,6 +43,7 @@ from drive_data import Snapshot
 from drive_data import System
 from handheld_common import init_logging
 from handheld_common import stop_on_sigterm
+from structlog.typing import FilteringBoundLogger
 
 REST = 600  # seconds untouched, parked at home, before the dim clock
 TICK = 50  # ms between looks for a tap
@@ -51,19 +52,20 @@ TICK = 50  # ms between looks for a tap
 def press(view: View, action: str, count: int) -> View:
     """The view after a tap on a button, with `count` devices in the list."""
     verb, _, value = action.partition(":")
-    if verb == "page":
-        if (view.page, value) == ("DEVICE", "NEARBY"):  # back to the same rows
+    match verb:
+        case "page" if (view.page, value) == ("DEVICE", "NEARBY"):  # back to the same rows
             return dataclasses.replace(view, page=value, key="")
-        return View(page=value, strongest=view.strongest)
-    if verb == "open":
-        return dataclasses.replace(view, page="DEVICE", key=value)
-    if verb == "do":  # the collector's
-        return view
-    if verb == "sort":
-        return dataclasses.replace(view, strongest=value == "strongest", offset=0)
-    last = max(0, (count - 1) // ROWS * ROWS)
-    step = ROWS if value == "down" else -ROWS
-    return dataclasses.replace(view, offset=min(last, max(0, min(view.offset, last) + step)))
+        case "page":
+            return View(page=value, strongest=view.strongest)
+        case "open":
+            return dataclasses.replace(view, page="DEVICE", key=value)
+        case "sort":
+            return dataclasses.replace(view, strongest=value == "strongest", offset=0)
+        case "rows":
+            last = max(0, (count - 1) // ROWS * ROWS)
+            step = ROWS if value == "down" else -ROWS
+            return dataclasses.replace(view, offset=min(last, max(0, min(view.offset, last) + step)))
+    return view  # "do": the collector's
 
 
 def tapped(event: pygame.event.Event) -> tuple[int, int] | None:
@@ -81,7 +83,7 @@ def resting(snap: Snapshot, idle: float) -> bool:
     return bool(snap.system.home) and not snap.kismet_up and idle >= REST
 
 
-def run(log) -> None:
+def run(log: FilteringBoundLogger) -> None:
     stop = stop_on_sigterm()
     login = credentials(Path(os.environ["CREDENTIALS_DIRECTORY"]) / "kismet-httpd")
     pygame.display.init()
@@ -122,8 +124,7 @@ def run(log) -> None:
             pygame.display.flip()
             shown = what
         pygame.time.wait(TICK)
-    collector.wake.set()
-    collector.poller.join(8)  # it lets go of a hunt's radio
+    collector.close()
     pygame.quit()
     log.info("stopped")
 
@@ -158,15 +159,49 @@ def demo_snapshot(**changes) -> Snapshot:
         bluetooth_total=612,
         devices=(*networks, *gadgets),
         radios=(
-            Radio("2.4 GHz", "ok", 143.0, "wlan_mon1", "1", True, "", 5, low, 412_880, 0, "", "example_2g"),
-            Radio("5 GHz", "ok", 58.0, "wlan_mon0", "2", True, "", 5, high, 96_114, 0, "", "example_5g"),
-            Radio("Bluetooth", "ok", 12.0, "usb_bt", "3", packets=8_031, hardware="linuxhci"),
+            Radio(
+                "2.4 GHz",
+                "ok",
+                rate=143.0,
+                name="wlan_mon1",
+                uuid="1",
+                hopping=True,
+                hop_rate=5,
+                channels=low,
+                packets=412_880,
+                hardware="example_2g",
+            ),
+            Radio(
+                "5 GHz",
+                "ok",
+                rate=58.0,
+                name="wlan_mon0",
+                uuid="2",
+                hopping=True,
+                hop_rate=5,
+                channels=high,
+                packets=96_114,
+                hardware="example_5g",
+            ),
+            Radio("Bluetooth", "ok", rate=12.0, name="usb_bt", uuid="3", packets=8_031, hardware="linuxhci"),
         ),
         wifi_minutes=tuple(40 + index * 53 % 170 for index in range(MINUTES)),
         bluetooth_minutes=tuple(index * 31 % 27 for index in range(MINUTES)),
-        gps=Gps(3, 34.2, 48.0, 212.0, 0.9, 10, 13, satellites),
-        system=System(False, 78.0, False, 52.0, 0.61, 512, 18.7, 2, 48_200_000, True, 5025.0),
-        server=Server("2026.10.R1-example", 74, now - 4900),
+        gps=Gps(mode=3, speed=34.2, heading=48.0, altitude=212.0, hdop=0.9, used=10, seen=13, satellites=satellites),
+        system=System(
+            home=False,
+            battery=78.0,
+            under_voltage=False,
+            temperature=52.0,
+            load=0.61,
+            memory_free=512,
+            disk_free=18.7,
+            sessions=2,
+            log_bytes=48_200_000,
+            clock_synced=True,
+            uptime=5025.0,
+        ),
+        server=Server(version="2026.10.R1-example", memory=74, started=now - 4900),
         kismet_alerts=(
             Event(now - 40, "Example: a flood of deauthentication frames", "DEAUTHFLOOD", 10),
             Event(now - 900, "Example: a network changed its channel", "CHANCHANGE", 5),
@@ -177,13 +212,13 @@ def demo_snapshot(**changes) -> Snapshot:
             *(Channel(int(name), "5", 60 * index + 20, index) for index, name in enumerate(high)),
         ),
         detail=Detail(
-            networks[1],
-            "02:00:00:00:00:01",
-            "Example Corp",
-            now - 1,
-            1_204,
-            -82,
-            -47,
+            device=networks[1],
+            mac="02:00:00:00:00:01",
+            maker="Example Corp",
+            last=now - 1,
+            packets=1_204,
+            weakest=-82,
+            strongest=-47,
             history=tuple(-80 + index // 2 if index % 5 else None for index in range(60)),
         ),
     )
@@ -218,10 +253,13 @@ def demo(folder: Path) -> None:
 
 
 def main() -> None:
-    if sys.argv[1:2] == ["--demo"]:
-        demo(Path(sys.argv[2]))
-        return
-    run(init_logging("drive-display"))
+    parser = argparse.ArgumentParser(description="The wardriving dashboard on the HDMI touchscreen.")
+    parser.add_argument("--demo", type=Path, metavar="FOLDER", help="draw every page there from made-up data")
+    args = parser.parse_args()
+    if args.demo:
+        demo(args.demo)
+    else:
+        run(init_logging("drive-display"))
 
 
 if __name__ == "__main__":

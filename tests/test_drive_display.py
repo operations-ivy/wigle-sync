@@ -7,6 +7,7 @@ import dataclasses
 import os
 import re
 import threading
+from unittest.mock import Mock
 
 import drive_data as data
 import pytest
@@ -51,8 +52,14 @@ def test_fields_kismet_lacks_are_zero():
 def test_a_nameless_bluetooth_device_shows_its_maker():
     mac = "02:00:00:00:00:02"
     device = data.parse_device(
-        record(**{"kismet.device.base.phyname": "Bluetooth", "kismet.device.base.macaddr": mac}, ssid=0)
-        | {"kismet.device.base.commonname": mac}
+        record(
+            **{
+                "kismet.device.base.phyname": "Bluetooth",
+                "kismet.device.base.macaddr": mac,
+                "kismet.device.base.commonname": mac,
+            },
+            ssid=0,
+        )
     )
     assert (device.name, device.band, device.security) == ("[Example Corp]", "BT", "")
 
@@ -192,16 +199,11 @@ def test_definitions(tmp_path):
     }
 
 
-class Quiet:
-    def __getattr__(self, _):
-        return lambda *args, **kwargs: None
-
-
 @pytest.fixture
 def collector(tmp_path, monkeypatch):
     """A collector on an open device's page, whose commands are only noted."""
     monkeypatch.setattr(data, "definitions", lambda: {"wlan_mon0": "wlan_mon0:band5ghz=true"})
-    it = data.Collector(("user", "x"), Quiet(), threading.Event(), tmp_path / "hunting")
+    it = data.Collector(("user", "x"), Mock(), threading.Event(), tmp_path / "hunting")
     it.sent = []
     it.ask = lambda path, body=None: it.sent.append((path.rsplit("/", 1)[-1], body))
     it.latest = display.demo_snapshot()

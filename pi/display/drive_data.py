@@ -30,8 +30,10 @@ from dataclasses import dataclass
 from dataclasses import field
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 from handheld_common import chrony_synced
+from structlog.typing import FilteringBoundLogger
 
 from detect import kind_of
 from detect import KINDS
@@ -100,6 +102,11 @@ class Device:
     security: str = ""  # OPEN, WEP, WPA, WPA2, WPA3; empty for Bluetooth
     alert: str | None = None  # a detect.py kind, or "follows"
     key: str = ""  # Kismet's own
+
+    @property
+    def strength(self) -> int:
+        """The signal to sort by: unknown is the weakest."""
+        return -999 if self.signal is None else self.signal
 
 
 @dataclass(frozen=True)
@@ -227,7 +234,7 @@ class Snapshot:
     def alerts(self) -> tuple[Device, ...]:
         """What's near and worth a look, the strongest first."""
         found = (device for device in self.devices if device.alert)
-        return tuple(sorted(found, key=lambda device: -(device.signal or -999)))
+        return tuple(sorted(found, key=lambda device: -device.strength))
 
 
 def channel_number(channel: str) -> int | None:
@@ -615,7 +622,7 @@ def credentials(path: Path) -> tuple[str, str]:
     return conf["httpd_username"], conf["httpd_password"]
 
 
-def ask_kismet(login: tuple[str, str], path: str, body: dict | None = None):
+def ask_kismet(login: tuple[str, str], path: str, body: dict | None = None) -> Any:
     """Kismet's answer: a GET, or a POST when there's a body (even {})."""
     data = None if body is None else urllib.parse.urlencode({"json": json.dumps(body)}).encode()
     request = urllib.request.Request(f"{KISMET}{path}", data=data)
@@ -627,7 +634,9 @@ def ask_kismet(login: tuple[str, str], path: str, body: dict | None = None):
 class Collector:
     """The two threads, and the latest of what they found."""
 
-    def __init__(self, login: tuple[str, str], log, stop: threading.Event, marker: Path | None = None):
+    def __init__(
+        self, login: tuple[str, str], log: FilteringBoundLogger, stop: threading.Event, marker: Path | None = None
+    ):
         self.ask = functools.partial(ask_kismet, login)
         self.log, self.stop = log, stop
         self.marker = marker  # names the radio a hunt has locked, should this be killed in one
@@ -644,6 +653,11 @@ class Collector:
     def start(self) -> None:
         threading.Thread(target=self.follow_gpsd, daemon=True, name="gpsd").start()
         self.poller.start()
+
+    def close(self) -> None:
+        """Wait for the poll thread to end, letting go of a hunt's radio."""
+        self.wake.set()
+        self.poller.join(8)
 
     def snapshot(self) -> Snapshot:
         gps = self.gps if time.monotonic() - self.gps_at < GPS_STALE else Gps()
@@ -767,7 +781,7 @@ class Collector:
         elif self.marker:
             self.marker.unlink(missing_ok=True)
 
-    def page_extras(self, devices: tuple[Device, ...], follows: frozenset[str], now: float) -> dict:
+    def page_extras(self, devices: tuple[Device, ...], follows: frozenset[str], now: float) -> dict[str, Any]:
         """What only the open page shows."""
         match self.page:
             case "CHANNELS":
@@ -778,16 +792,18 @@ class Collector:
                 status = {
                     key.removeprefix("kismet.system."): value for key, value in self.ask("/system/status.json").items()
                 }
-                memory, started = int(status.get("memory.rss") or 0) // 1024, float(
-                    status.get("timestamp.start_sec") or 0
+                server = Server(
+                    version=status.get("version") or "",
+                    memory=int(status.get("memory.rss") or 0) // 1024,
+                    started=float(status.get("timestamp.start_sec") or 0),
                 )
-                return {"server": Server(status.get("version") or "", memory, started)}
+                return {"server": server}
             case "DEVICE" if self.key:
                 try:
                     record = self.ask(
                         f"/devices/by-key/{urllib.parse.quote(self.key)}/device.json", {"fields": DETAIL_FIELDS}
                     )
-                except urllib.error.HTTPError:  # Kismet has dropped it
+                except urllib.error.HTTPError:  # Kismet has dropped it (it answers 500)
                     return {}
                 return {"detail": parse_detail(record, now, follows)}
         return {}
