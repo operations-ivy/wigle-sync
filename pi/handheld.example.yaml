@@ -20,12 +20,13 @@ display:
 
 battery:
   # pisugar-server's name for the board: "PiSugar 2 (4-LEDs)" or
-  # "PiSugar 2 (2-LEDs)" (count the LEDs by its switch).
+  # "PiSugar 2 (2-LEDs)" (count the LEDs by its switch), or "PiSugar 2 Pro"
+  # for a PiSugar 2 Plus or 2 Pro (the IP5312 chip; brick69's).
   model: PiSugar 2 (4-LEDs)
   poll: 30
   # Shut down cleanly once `readings` polls in a row (2 minutes) find the
   # battery at or under shutdown_percent, or at or under shutdown_volts,
-  # with nothing charging it.
+  # with nothing charging it (a PiSugar 2 Pro's charging isn't known: ignored).
   shutdown_percent: 10
   shutdown_volts: 3.5
   readings: 4

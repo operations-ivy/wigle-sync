@@ -7,7 +7,8 @@
 # On a Raspberry Pi Zero 2 W (zero2w/pi-profile, or PI_PROFILE in the
 # settings) it also fits all that into 512 MB (zero2w/setup-zero2w.sh) and
 # skips the RGB status LEDs; EINK=1 and PISUGAR=1 add the handheld's e-ink
-# display and PiSugar battery. On brick69's Pi 3B+ none of that runs.
+# display and PiSugar battery. On brick69's Pi 3B+ only PISUGAR=1 applies
+# (its PiSugar 2 Plus, model "PiSugar 2 Pro" in /etc/wigle-pi/handheld.yaml).
 #
 #   scp -r pi zaphod@<pi>:/tmp/wigle-pi
 #   ssh zaphod@<pi> 'sudo install -m 600 /tmp/wigle-pi/kismet-pi.env.example /etc/default/kismet-pi'
