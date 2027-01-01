@@ -183,6 +183,7 @@ else
 fi
 [[ ${PISUGAR:-0} == 1 ]] && bash "$SRC/pisugar/setup-pisugar.sh"
 [[ ${EINK:-0} == 1 ]] && bash "$SRC/eink/setup-eink.sh"
+[[ ${HDMI_DISPLAY:-0} == 1 ]] && bash "$SRC/display/setup-display.sh"
 if [[ -n ${WIGLE_SYNC_PUBKEY:-} ]]; then
     bash "$SRC/setup-pi-user.sh" "$WIGLE_SYNC_PUBKEY"
 else
@@ -241,6 +242,7 @@ if [[ ${PISUGAR:-0} == 1 ]]; then
     check "the PiSugar gives battery readings" sh -c 'for _ in 1 2 3 4 5 6 7 8 9 10; do grep -qx "pi_pisugar_up 1" /run/node-exporter-textfile/pisugar.prom 2>/dev/null && exit 0; sleep 1; done; exit 1'
 fi
 [[ ${EINK:-0} == 1 ]] && check "eink-status running" systemctl is-active eink-status.service
+[[ ${HDMI_DISPLAY:-0} == 1 ]] && check "drive-display running" systemctl is-active drive-display.service
 check "gpsd sees a device" sh -c 'timeout 10 gpspipe -w -n 5 2>/dev/null | grep -q "\"class\":\"DEVICES\".*\"path\""'
 (( changed_links )) && echo "note: interface names changed; reboot to apply them"
 (( bt_reboot )) && echo "note: reboot for the Bluetooth change (hci0) to take effect"

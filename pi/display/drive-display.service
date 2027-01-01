@@ -1,0 +1,32 @@
+[Unit]
+Description=The wardriving dashboard on the HDMI touchscreen (drive-display.py)
+After=gpsd.service
+
+[Service]
+# Not root: the screen, the GPU and the touch panel are its groups' to use.
+User=zaphod
+Group=kismet
+SupplementaryGroups=video render input
+ExecStart=/usr/bin/python3 /usr/local/lib/wigle-display/drive-display.py
+Environment=LOG_FORMAT=json
+Environment=SDL_VIDEODRIVER=kmsdrm SDL_AUDIODRIVER=dummy PYGAME_HIDE_SUPPORT_PROMPT=1
+# SDL's default renderer "works" on the Pi 3's GPU but sends an all-black,
+# transparent picture, with no error (2027-01-01).
+Environment=SDL_RENDER_DRIVER=opengles2 SDL_FRAMEBUFFER_ACCELERATION=opengles2
+Environment=XDG_RUNTIME_DIR=/run/wigle-display
+RuntimeDirectory=wigle-display
+RuntimeDirectoryMode=0700
+# A radio left locked by a crash is let go by the next start (its marker is here).
+RuntimeDirectoryPreserve=restart
+LoadCredential=kismet-httpd:/home/zaphod/.kismet/kismet_httpd.conf
+# Capturing comes first on a busy Pi.
+Nice=10
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
