@@ -149,9 +149,8 @@ port 2501 first could choose it.
 ### The dashboard on brick69's touchscreen
 
 A 5" HDMI touchscreen (EDID name `MPI5008`, 800x480, 2027-01-01) shows the drive
-as it happens, in neon: Wi-Fi is cyan and
-Bluetooth magenta; green, amber and red only ever mean good, careful and trouble. `HDMI_DISPLAY=1` in
-`/etc/default/kismet-pi` has `bootstrap.sh` run `pi/display/setup-display.sh`.
+as it happens, in neon: Wi-Fi is cyan and Bluetooth magenta; green, amber and red
+only ever mean good, careful and trouble. `HDMI_DISPLAY=1` in `/etc/default/kismet-pi` has `bootstrap.sh` run `pi/display/setup-display.sh`.
 
 | Page | Shows |
 | --- | --- |

@@ -195,9 +195,9 @@ def write(
     return box
 
 
-def glitched(screen: pygame.Surface, text: str, at: tuple[float, float], size: int, color: str) -> pygame.Rect:
+def glitched(screen: pygame.Surface, text: str, at: tuple[float, float], size: int, halo: str) -> pygame.Rect:
     """Text with its magenta and cyan slipped apart, from the middle of its left side."""
-    write(screen, text, (at[0] - 2, at[1]), size, MAGENTA, anchor="midleft", halo=color)
+    write(screen, text, (at[0] - 2, at[1]), size, MAGENTA, anchor="midleft", halo=halo)
     write(screen, text, (at[0] + 2, at[1]), size, CYAN, anchor="midleft")
     return write(screen, text, at, size, BRIGHT, anchor="midleft")
 
@@ -458,9 +458,14 @@ def compass(heading: float | None) -> str:
 RAMP = (VIOLET, VIOLET, BLUE, CYAN, CYAN)
 
 
+def ramp_step(signal: int) -> int:
+    """A signal's place on RAMP: under -80 dBm is the first, -50 and up the last."""
+    return min(len(RAMP) - 1, max(0, (signal + 90) // 10))
+
+
 def signal_bars(screen: pygame.Surface, at: tuple[int, int], signal: int | None) -> None:
     """Five bars from -90 to -50 dBm, from their bottom left corner."""
-    full = 0 if signal is None else min(5, max(1, (signal + 100) // 10))
+    full = 0 if signal is None else ramp_step(signal) + 1
     for index in range(5):
         height = 5 + 4 * index
         bar = pygame.Rect(at[0] + index * 8, at[1] - height, 6, height)
@@ -553,7 +558,9 @@ def draw_sky(screen: pygame.Surface, snap: Snapshot, view: View) -> Buttons:
     pygame.draw.line(screen, LINE, (center[0], center[1] - radius), (center[0], center[1] + radius))
     for text, across, down in (("N", 0, -1), ("E", 1, 0), ("S", 0, 1), ("W", -1, 0)):
         at = center[0] + across * (radius + 15), center[1] + down * (radius + 15)
-        write(screen, text, at, 20, BRIGHT if text == "N" else DIM, anchor="center", halo=MAGENTA if text == "N" else "")
+        write(
+            screen, text, at, 20, BRIGHT if text == "N" else DIM, anchor="center", halo=MAGENTA if text == "N" else ""
+        )
     # gpsd gives 0, 0 for a satellite it can't place yet.
     placed = [sat for sat in snap.gps.satellites if sat.azimuth or sat.elevation]
     for sat in placed:
@@ -624,9 +631,9 @@ def draw_system(screen: pygame.Surface, snap: Snapshot, view: View) -> Buttons:
     )
     gap, foot = 8, 44
     width = (BODY.width - gap) // 2
-    for index, (title, *rows) in enumerate(columns):
+    for index, ((title, *rows), edge) in enumerate(zip(columns, (CYAN, MAGENTA), strict=True)):
         box = pygame.Rect(BODY.left + index * (width + gap), BODY.top, width, BODY.height - foot - gap)
-        panel(screen, box, title, edge=(CYAN, MAGENTA)[index])
+        panel(screen, box, title, edge=edge)
         for row, (label, value, bad) in enumerate(rows):
             middle = box.top + 50 + row * 32
             write(screen, label, (box.left + 12, middle), 20, DIM, anchor="midleft")
@@ -660,7 +667,7 @@ def signal_history(screen: pygame.Surface, box: pygame.Rect, levels: tuple[int |
         if level is not None:
             height = max(2, round((min(-30, max(-100, level)) + 100) / 70 * plot.height))
             bar = pygame.Rect(plot.right - round((back + 1) * step), plot.bottom - height, round(step) - 2, height)
-            neon_bar(screen, bar, RAMP[min(4, max(0, (level + 90) // 10))])
+            neon_bar(screen, bar, RAMP[ramp_step(level)])
 
 
 def draw_device(screen: pygame.Surface, snap: Snapshot, view: View) -> Buttons:
@@ -737,7 +744,9 @@ def draw_device(screen: pygame.Surface, snap: Snapshot, view: View) -> Buttons:
     return buttons
 
 
-def band_bars(screen: pygame.Surface, box: pygame.Rect, title: str, channels: list[Channel], locked: set[int], color: str) -> None:
+def band_bars(
+    screen: pygame.Surface, box: pygame.Rect, title: str, channels: list[Channel], locked: set[int], color: str
+) -> None:
     """A band's traffic by channel, with the networks heard on each above its
     bar. A channel a radio is locked to is in the theme's warning color."""
     networks = sum(channel.networks for channel in channels)
