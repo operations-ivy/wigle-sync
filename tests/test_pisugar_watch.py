@@ -52,6 +52,22 @@ def test_either_power_flag_means_charging():
     assert pw.reading_from({"battery_power_plugged": "false"}).charging is False
 
 
+@pytest.mark.parametrize(("model", "reports"), [("PiSugar 2 Pro", False), ("PiSugar 2 (4-LEDs)", True)])
+def test_which_boards_report_charging(model, reports):
+    assert pw.reports_charging(model) is reports
+
+
+def test_a_broken_config_doesnt_stop_the_clock_load(monkeypatch):
+    def broken():
+        raise ValueError("bad yaml")
+
+    loaded = []
+    monkeypatch.setattr(pw, "load_config", broken)
+    monkeypatch.setattr(pw, "rtc_load", lambda pisugar, log: loaded.append(pisugar))
+    pw.main(["--rtc-load"])
+    assert len(loaded) == 1
+
+
 def test_a_guessed_charging_flag_is_left_out():
     replies = {"battery": "8.0", "battery_v": "3.55", "battery_charging": "true", "battery_power_plugged": "true"}
     reading = pw.reading_from(replies, knows_charging=False)
@@ -187,7 +203,8 @@ def test_config_defaults_and_overrides(tmp_path):
     config = pw.load_config(conf)
     assert config["shutdown_percent"] == 15
     assert config["readings"] == pw.DEFAULTS["readings"]
-    assert config["model"] == "PiSugar 2 (2-LEDs)" and "unknown" not in config
+    assert config["model"] == "PiSugar 2 (2-LEDs)"
+    assert "unknown" not in config
     assert pw.load_config(tmp_path / "missing") == pw.DEFAULTS
 
 

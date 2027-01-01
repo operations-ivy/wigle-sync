@@ -95,6 +95,11 @@ def load_config(path: Path = CONFIG) -> dict:
     return {**DEFAULTS, **{k: v for k, v in section.items() if k in DEFAULTS}}
 
 
+def reports_charging(model: str) -> bool:
+    """Whether this board's charging flag is measured, not guessed."""
+    return model not in GUESSED_CHARGING
+
+
 def parse_reply(line: str) -> tuple[str, str] | None:
     """("battery", "85.3") from "battery: 85.3"; None for anything else."""
     name, sep, value = line.strip().partition(":")
@@ -346,12 +351,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--rtc-load", action="store_true", help="set the clock from the RTC if it's ahead, and exit")
     args = parser.parse_args(argv)
     log = init_logging("pisugar-watch")
-    config = load_config()
-    pisugar = PiSugar(knows_charging=config["model"] not in GUESSED_CHARGING)
     if args.rtc_load:
-        rtc_load(pisugar, log)
+        rtc_load(PiSugar(), log)  # without the config: a broken one mustn't cost the clock
     else:
-        watch(pisugar, config, log, stop_on_sigterm())
+        config = load_config()
+        watch(PiSugar(knows_charging=reports_charging(config["model"])), config, log, stop_on_sigterm())
 
 
 if __name__ == "__main__":
