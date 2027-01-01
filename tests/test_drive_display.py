@@ -392,3 +392,24 @@ def test_glance_comes_back_on_the_move():
 @pytest.mark.parametrize("hour, text", [(0, "12:05 AM"), (9, "9:05 AM"), (12, "12:05 PM"), (16, "4:05 PM")])
 def test_a_12_hour_clock(hour, text):
     assert art.clock_text(datetime(2027, 1, 1, hour, 5).timestamp()) == text
+
+
+def test_the_switches_on_glance():
+    drive = display.demo_snapshot()
+
+    def red(**changes):
+        return [name for name, good in art.switches(dataclasses.replace(drive, **changes)) if not good]
+
+    def system(**changes):
+        return dataclasses.replace(drive.system, **changes)
+
+    two, five, bluetooth = drive.radios
+    assert [name for name, _ in art.switches(drive)] == ["GPS", "KISMET", "WI-FI", "PWR 78%"]
+    assert red() == []
+    assert red(gps=data.Gps(mode=1)) == ["GPS"]
+    assert red(kismet_up=False) == ["KISMET", "WI-FI"]
+    assert red(radios=(two, data.Radio("5 GHz", "error"), bluetooth)) == ["WI-FI"]
+    assert red(radios=(two, five, data.Radio("Bluetooth"))) == [], "the band at the top says so"
+    assert red(system=system(under_voltage=True)) == ["PWR 78%"]
+    assert red(system=system(battery=20.0)) == ["PWR 20%"]
+    assert red(system=system(battery=None, under_voltage=None)) == ["POWER"]

@@ -751,11 +751,33 @@ def headline(snap: Snapshot) -> tuple[str, str]:
     return "CAPTURING", OK
 
 
-def light(screen: pygame.Surface, box: pygame.Rect, text: str, color: str) -> None:
-    """A block of color with a word on it, read by its color first."""
-    pygame.draw.rect(screen, color, box, border_radius=6)
-    ink = BRIGHT if color in (LINE_BRIGHT, ERROR) else BACKGROUND
-    write(screen, text, box.center, 32, ink, anchor="center")
+def switches(snap: Snapshot) -> tuple[tuple[str, bool], ...]:
+    """What a drive needs, each simply good or not. Kismet and its radios are
+    off when parked at home, and show it."""
+    wifi = [radio for radio in snap.radios if radio.label != "Bluetooth"]
+    battery = snap.system.battery
+    low = battery is not None and battery <= LOW_BATTERY
+    return (
+        ("GPS", snap.gps.mode >= 2),
+        ("KISMET", snap.kismet_up),
+        ("WI-FI", snap.kismet_up and all(radio.state == "ok" for radio in wifi)),
+        # Unknown isn't stable: under_voltage is None when nothing reports it.
+        ("POWER" if battery is None else f"PWR {battery:.0f}%", snap.system.under_voltage is False and not low),
+    )
+
+
+def switch(screen: pygame.Surface, box: pygame.Rect, text: str, good: bool) -> None:
+    """Green with its knob on the right, or red with it on the left: told
+    apart without the color too."""
+    pygame.draw.rect(screen, OK if good else ERROR, box, border_radius=8)
+    knob = pygame.Rect(0, box.top + 6, 30, box.height - 12)
+    if good:
+        knob.right = box.right - 6
+    else:
+        knob.left = box.left + 6
+    pygame.draw.rect(screen, BRIGHT, knob, border_radius=5)
+    middle = (box.left + knob.left) // 2 if good else (knob.right + box.right) // 2
+    write(screen, text, (middle, box.centery), 32, BACKGROUND if good else BRIGHT, anchor="center")
 
 
 def draw_glance(screen: pygame.Surface, snap: Snapshot, view: View) -> Buttons:
@@ -787,19 +809,11 @@ def draw_glance(screen: pygame.Surface, snap: Snapshot, view: View) -> Buttons:
         if not off:
             write(screen, f"+{fresh:,} just now", (across, 346), 32, TEXT, anchor="midleft")
 
-    gps = {3: "GPS 3D", 2: "GPS 2D"}.get(snap.gps.mode, "GPS --")
-    battery = snap.system.battery
-    low = battery is not None and battery <= LOW_BATTERY
-    lights = [
-        (name, LINE_BRIGHT if off else OK if radio.state == "ok" else ERROR)
-        for name, radio in zip(("2.4G", "5G", "BT"), snap.radios)
-    ]
-    lights.append((gps, LINE_BRIGHT if off else OK if snap.gps.mode >= 2 else WARN))
-    lights.append(("BAT --" if battery is None else f"{battery:.0f}%", ERROR if low else LINE_BRIGHT))
+    states = switches(snap)
     gap = 8
-    width = (WIDTH - 2 * MARGIN - gap * (len(lights) - 1)) // len(lights)
-    for index, (name, shade) in enumerate(lights):
-        light(screen, pygame.Rect(MARGIN + index * (width + gap), 384, width, 60), name, shade)
+    width = (WIDTH - 2 * MARGIN - gap * (len(states) - 1)) // len(states)
+    for index, (name, good) in enumerate(states):
+        switch(screen, pygame.Rect(MARGIN + index * (width + gap), 384, width, 60), name, good)
     write(screen, "tap for details", (WIDTH // 2, 462), 20, FAINT, anchor="center")
     return [(screen.get_rect(), "page:DRIVE")]
 

@@ -154,7 +154,7 @@ as it happens, in the console's look. `HDMI_DISPLAY=1` in
 
 | Page | Shows |
 | --- | --- |
-| GLANCE | The one on show while driving: a band that's green when all is well, amber without a fix and red for an alert or a fault; Wi-Fi and Bluetooth counts; a block each for the radios, the GPS and the battery. A tap anywhere opens the rest |
+| GLANCE | The one on show while driving: a band that's green when all is well, amber without a fix and red for an alert or a fault; Wi-Fi and Bluetooth counts; a switch each, green or red, for the GPS (a fix), Kismet (answering), Wi-Fi (both radios capturing) and power (no under-voltage, battery over 20 %). They only show; a tap anywhere opens the rest |
 | DRIVE | Wi-Fi and Bluetooth devices this Kismet run, the GPS fix, speed, new devices per minute for 30 minutes, each radio's packets a second, and one line: an alert (LED2's kinds, and follows-me), else what's wrong, else the newest network |
 | NEARBY | Everything heard in the last minute, newest or strongest first: band, channel, security, signal |
 | a device (tap its row on NEARBY) | Its signal second by second for a minute, address, maker, channel, packets, Kismet's alerts about it. **HUNT** locks the band's radio to its channel until you leave the page |
