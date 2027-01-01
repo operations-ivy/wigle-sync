@@ -190,6 +190,45 @@ details.panel > summary:focus-visible{ outline:2px solid var(--cyan); outline-of
 #alm-tip{ position:fixed; z-index:5; pointer-events:none; background:var(--bg); color:var(--text); border:1px solid var(--line-bright);
           border-radius:4px; padding:5px 9px; font-family:var(--font-mono); font-size:12px; max-width:280px; }
 
+/* Tabs: the status page and the search, static/search.js. */
+.tabs{ display:flex; gap:6px; border-bottom:1px solid var(--line); }
+.tabs a{
+  font-family:var(--font-mono); font-size:13px; letter-spacing:.08em; text-decoration:none; color:var(--text-dim);
+  padding:8px 16px; border:1px solid transparent; border-bottom:0; border-radius:4px 4px 0 0;
+}
+.tabs a:hover{ color:var(--cyan); }
+.tabs a[aria-current]{ color:var(--text); border-color:var(--line-bright); background:var(--panel); box-shadow:inset 0 2px 0 var(--cyan); }
+.tabs a:focus-visible{ outline:2px solid var(--cyan); outline-offset:-2px; }
+.tab{ display:flex; flex-direction:column; gap:14px; min-width:0; }
+.tab[hidden]{ display:none; }
+
+#sr-form{ display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:10px; align-items:end; margin-bottom:12px; }
+#sr-form .wide{ grid-column:1 / -1; }
+@media (min-width:900px){ #sr-form{ grid-template-columns:repeat(6, minmax(0,1fr)); } }
+#sr-form label{ font-family:var(--font-mono); font-size:10.5px; letter-spacing:.14em; text-transform:uppercase; color:var(--text-faint); min-width:0; }
+#sr-form input, #sr-form select{
+  display:block; width:100%; height:36px; margin-top:4px; padding:0 8px; background:var(--bg); color:var(--text); color-scheme:dark;
+  border:1px solid var(--line-bright); border-radius:4px; font-family:var(--font-mono); font-size:14px;
+}
+#sr-form .wide input{ height:42px; font-size:16px; }
+#sr-form input::placeholder{ color:var(--text-faint); }
+#sr-form input:focus-visible, #sr-form select:focus-visible{ outline:2px solid var(--cyan); outline-offset:1px; }
+#sr-form .toggle{ height:36px; margin-top:0; }
+#sr-results[aria-busy]{ opacity:.55; }
+.sr-open{ background:none; border:0; padding:0; color:var(--text); font:inherit; text-align:left; cursor:pointer; overflow-wrap:anywhere; }
+.sr-open::before{ content:"▸ "; color:var(--cyan); }
+.sr-open[aria-expanded="true"]::before{ content:"▾ "; }
+.sr-open:hover{ color:var(--cyan); }
+.sr-open:focus-visible{ outline:2px solid var(--cyan); outline-offset:2px; }
+#sr-results td.name{ min-width:170px; }
+.sr-none{ color:var(--text-faint); }
+.sr-detail > td{ white-space:normal; padding:4px 0 14px 18px; }
+.sr-heard{ max-height:320px; overflow:auto; margin-top:6px; }
+.sr-heard th{ position:sticky; top:0; background:var(--panel-2); }
+.sr-pages{ display:flex; justify-content:center; align-items:center; gap:14px; margin-top:12px; font-family:var(--font-mono); font-size:12px; color:var(--text-dim); }
+.sr-pages .toggle{ margin-top:0; }
+.sr-pages .toggle:disabled{ opacity:.4; cursor:default; border-color:var(--line); color:var(--text-faint); }
+
 @media (prefers-reduced-motion: reduce){ .hud::before{ animation:none; } }
 </style>
 </head>
@@ -217,6 +256,12 @@ details.panel > summary:focus-visible{ outline:2px solid var(--cyan); outline-of
     </div>
   </header>
 
+  <nav class="tabs" aria-label="Pages">
+    <a href="#status" aria-current="page">STATUS</a>
+    <a href="#search">SEARCH</a>
+  </nav>
+
+  <div class="tab" id="tab-status">
   <!-- Only shown when something actually went wrong. -->
   <section class="panel" id="f-panel" hidden>
     <div class="panel-head"><h2>FAULTS</h2><span class="meta">last 96h</span></div>
@@ -253,6 +298,29 @@ details.panel > summary:focus-visible{ outline:2px solid var(--cyan); outline-of
     <div class="panel-head"><h2>LAST 96H</h2><span class="meta" id="rl-meta"></span></div>
     <div id="rl-body"></div>
   </section>
+  </div>
+
+  <!-- Everything brick69 and bigragnar have scanned: static/search.js. -->
+  <div class="tab" id="tab-search" hidden>
+  <section class="panel">
+    <div class="panel-head"><h2>SEARCH</h2><span class="meta" id="sr-meta" aria-live="polite"></span></div>
+    <form id="sr-form" autocomplete="off">
+      <label class="wide">Name or address
+        <input type="search" name="text" placeholder="part of a name or a MAC" spellcheck="false"></label>
+      <label>Type <select name="type"><option value="">All</option><option value="wifi">Wi-Fi</option>
+        <option value="ble">BLE</option><option value="bt">Bluetooth</option></select></label>
+      <label>Heard by <select name="pi"><option value="">Both</option></select></label>
+      <label>From <input type="date" name="since"></label>
+      <label>To <input type="date" name="until"></label>
+      <label>Sort by <select name="sort"><option value="last_seen">Last heard</option><option value="first_seen">Newest found</option>
+        <option value="sightings">Most sightings</option><option value="drives">Most drives</option>
+        <option value="signal">Strongest signal</option><option value="name">Name</option></select></label>
+      <button class="toggle" type="reset">Clear</button>
+    </form>
+    <div id="sr-results"></div>
+    <div class="note" id="sr-held"></div>
+  </section>
+  </div>
 
   <div id="alm-tip" hidden></div>
 
@@ -700,5 +768,6 @@ details.panel > summary:focus-visible{ outline:2px solid var(--cyan); outline-of
 </script>
 <script src="{{ url_for('static', filename='d3.v7.9.0.min.js') }}" defer></script>
 <script src="{{ url_for('static', filename='almanac.js') }}" defer></script>
+<script src="{{ url_for('static', filename='search.js') }}" defer></script>
 </body>
 </html>

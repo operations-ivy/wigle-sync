@@ -182,10 +182,18 @@
     draw();
   }
 
+  // On the console's other tab it has no width to draw to: it waits for its own.
+  const visible = () => panel.offsetParent !== null;
+  window.addEventListener("tabchange", () => {
+    if (!panel.open || !visible()) return;
+    if (!asked) load();
+    else if (data && data.drives.length) draw();
+  });
+
   // Open unless the viewer shut it last time.
   panel.addEventListener("toggle", () => {
     try { localStorage.setItem("alm-open", panel.open ? "1" : "0"); } catch (e) {}
-    if (panel.open && !asked) load();
+    if (panel.open && !asked && visible()) load();
     if (!panel.open) hideTip();
   });
   let open = true;

@@ -75,6 +75,9 @@ spec:
         # The follows-me candidates the sync publishes (#83): wigle-sync.follows.
         - name: KAFKA_BOOTSTRAP
           value: "kafka-kafka-bootstrap.brick-kafka.svc.cluster.local:9092"
+        # The scans database, for the Search tab (scans_api.py).
+        - name: SCANS_URL
+          value: "http://wigle-scans.wigle.svc.cluster.local"
         - name: PROMETHEUS_URL
           value: "http://kube-prometheus-stack-prometheus.monitoring.svc.cluster.local:9090"
         - name: LOKI_URL

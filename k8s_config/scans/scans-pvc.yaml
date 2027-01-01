@@ -1,0 +1,16 @@
+# The scans database (scandb.py): one SQLite file, 120 MB with the first 80
+# drives in it. local-path, so it lives on one node's NVMe. Argo CD never
+# prunes or deletes it.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: wigle-scans-data
+  namespace: wigle
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 5Gi

@@ -249,3 +249,26 @@ def test_pushed_metrics_read_as_prometheus_reads_them(world):
     assert samples["wigle_sync_bytes_uploaded_since_launch"] == 1000 + stats.bytes_uploaded
     assert samples["wigle_sync_last_success_timestamp_seconds"] == 1000.0
     assert samples["wigle_sync_pi_online"] == 1
+
+
+def test_the_scans_database_being_away_never_fails_a_sync(world):
+    kismet, settings, wigle = world
+    put(kismet, "Kismet-A.wiglecsv", HEADER + ROW)
+    stats = RunStats()
+    with mock.patch.dict(os.environ, {"SCANS_URL": "http://127.0.0.1:1"}):
+        sync.run(settings, stats)
+    assert stats.succeeded and (stats.uploaded, stats.scans_indexed) == (1, 0)
+
+
+def test_a_synced_drive_goes_to_the_scans_database_in_the_same_run(world):
+    kismet, settings, wigle = world
+    put(kismet, "Kismet-A.wiglecsv", HEADER + ROW)
+    stats = RunStats()
+    with (
+        mock.patch.dict(os.environ, {"SCANS_URL": "http://scans"}),
+        mock.patch.object(sync.scans_client.requests, "get", return_value=mock.Mock(json=lambda: [])),
+        mock.patch.object(sync.scans_client.requests, "put") as sending,
+    ):
+        sync.run(settings, stats)
+    assert stats.scans_indexed == 1
+    assert sending.call_args.args == ("http://scans/drives/127.0.0.1/Kismet-A.wiglecsv",)

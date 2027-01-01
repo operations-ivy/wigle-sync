@@ -23,6 +23,7 @@ import detect
 import follows
 import ledger as ledgers
 import report
+import scans_client
 import wiglecsv
 from config import Settings
 from observability import BYTES_TOTAL
@@ -187,6 +188,18 @@ def gate(path: Path, name: str) -> wiglecsv.Verdict:
     if not verdict.accepted:
         log.error("Not a WiGLE CSV that's safe to process; left on the Pi", file=name, problems=list(verdict.problems))
     return verdict
+
+
+def index_scans(pi: PiClient, host: str, stats: RunStats) -> None:
+    """This Pi's archived drives into the scans database (scans_client.py). It
+    never fails a sync: what didn't go is sent by a later run."""
+    url = os.environ.get("SCANS_URL")
+    if not url:
+        return
+    try:
+        stats.scans_indexed += scans_client.index_archived(pi, host, url)
+    except Exception:
+        log.warning("Drives not sent to the scans database, trying again next run", host=host, exc_info=True)
 
 
 def pi_is_online(host: str, port: int, timeout: float) -> bool:
@@ -410,6 +423,9 @@ def sync_pi(settings: Settings, stats: RunStats, dry_run: bool = False) -> None:
                 )
         with tracer.start_as_current_span("follows.check"):
             check_follows(pi, watch, own_radios, stats)
+        if not dry_run:
+            with tracer.start_as_current_span("scans.index"):
+                index_scans(pi, host, stats)
     finally:
         watch.close()
         ledger.close()

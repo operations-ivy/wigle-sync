@@ -487,9 +487,38 @@ any device on the home WiFi, phones included, with no setup.
 Locally: port-forward Prometheus (9090) and Loki (3100), then
 `docker compose up wigle-console` and open http://localhost:5000.
 
+## Search (`https://wigle.brick.nozdormu.cloud/#search`)
+
+The console's second tab searches everything brick69 and bigragnar have
+scanned: by part of a name (any name a device has used) or of an address
+(`aabbcc`, `AA-BB-CC` and `aa:bb:cc` are the same), by type, by which Pi heard
+it, and by day. Opening a device shows where and when it was heard.
+
+The data is one SQLite file, `scans.db` (`scandb.py`: drives, devices, their
+names, sightings), on the volume `wigle-scans-data`. A SQLite file belongs to
+one pod and the console runs as two, so **wigle-scans** (`scans_api.py`, from
+the console's image) holds it, inside the cluster only. The console
+(`/api/scans/*`) passes questions on and has no way to add anything.
+
+- **Filling it:** at the end of each Pi's sync, `scans_client.py` compares the
+  Pi's `uploaded/` with the drives the database has and sends the missing ones,
+  newest first, for up to 15 minutes a run. So the first runs load the whole
+  history, and anything missed while either end was away goes next time. It
+  never fails a sync (`wigle_sync_scans_indexed` counts what went).
+- **All of it:** unlike uploads, it keeps the friendly networks, the Pis' own
+  radios and the sessions that never moved. What it can't have is what the
+  `.wiglecsv` leaves out: devices heard without a GPS fix, and Bluetooth signal
+  strength from Kismet (shown as "—").
+- A file the format check refuses is noted in `drives.problems` and not sent again.
+- **To start over**, delete `scans.db*` and restart the pod: the next syncs
+  refill it from what the Pis still hold (drives already pruned from a full SD
+  card are then gone). A copy of the file:
+  `kubectl -n wigle exec deploy/wigle-scans -- python -c "import sqlite3; sqlite3.connect('/data/scans.db').execute('VACUUM INTO ?', ('/data/copy.db',))"`,
+  then `kubectl cp` it out and delete `/data/copy.db`.
+
 ## Drive replay (`https://radar.brick.nozdormu.cloud`)
 
-The console's second page (`radar.py`, `templates/replay.html`; also at
+The console's other page (`radar.py`, `templates/replay.html`; also at
 `/radar` on the console's own name), drawn with [d3](https://d3js.org)
 (`static/`, served from here, so the page loads nothing from the internet).
 Pick a drive and watch networks appear where and when they were found, with a
@@ -578,6 +607,8 @@ down. Liveness stays on `/health`.
   account's standing on WiGLE (rank, networks and Bluetooth devices found,
   uploads still processing), read from the console's own cached fetch. The
   "WiGLE: console, radar and account" dashboard draws them.
+- **wigle-scans** serves `/metrics` too: devices and, per Pi, drives in the
+  scans database.
 - **The Pi** (`pi/metrics/`, run by `bootstrap.sh`): node-exporter on
   localhost, plus `pi-metrics.py` every 30 s: Kismet's open log size and
   the logs waiting, the GPS fix and satellites, whether the Bluetooth dongle is `hci0`, power and
