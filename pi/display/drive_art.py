@@ -1,5 +1,10 @@
-"""drive-display's screens, drawn with pygame in the Retro CRT theme
-(homelab-context docs/theme.md; the console's look, templates/console.html).
+"""drive-display's screens, drawn with pygame in neon (the user, 2027-01-01):
+brick-panel's palette, glowing edges and text, a grid running to the horizon.
+
+Green, amber and red only ever mean good, careful and trouble; what's just
+decoration is cyan, magenta, violet or blue. Nothing moves that the data
+doesn't move, and every glow is drawn once and kept, so the look costs the
+battery next to nothing: this is a backlit panel, as hungry black as lit.
 
 draw() paints one of PAGES for a Snapshot and returns what can be tapped.
 Terminus is a bitmap design: it's sharp only at the sizes in the font
@@ -28,20 +33,23 @@ SIZE = WIDTH, HEIGHT = 800, 480
 FONT = "/usr/share/fonts/truetype/terminus/TerminusTTF-4.46.0.ttf"
 PAGES = ("GLANCE", "DRIVE", "NEARBY", "CHANNELS", "RADIOS", "ALERTS", "SKY", "SYSTEM")
 
-BACKGROUND = "#111318"
-PANEL = "#161b24"
-RAISED = "#1a202b"
-LINE = "#262e3b"
-LINE_BRIGHT = "#3a4350"
-TEXT = "#93b3d7"
-BRIGHT = "#d4e3f5"  # the theme's ANSI 15: what's read at a glance
-DIM = "#8ba3c0"
-FAINT = "#6f86a3"
-BLUE = "#3e9fe1"  # Wi-Fi
-VIOLET = "#9b60e4"  # Bluetooth
-OK = "#6fb3a0"
-WARN = "#cfd2a8"
-ERROR = "#c25f73"
+BACKGROUND = "#05040c"
+PANEL = "#0d0b20"
+RAISED = "#15112e"
+LINE = "#241f4d"
+LINE_BRIGHT = "#443b86"
+TEXT = "#dff6ff"
+BRIGHT = "#ffffff"  # what's read at a glance
+DIM = "#a5aede"
+FAINT = "#7880b4"
+CYAN = "#00eaff"  # Wi-Fi
+MAGENTA = "#ff2bd6"  # Bluetooth
+VIOLET = "#a960ff"
+BLUE = "#4d8dff"
+OK = "#39ff6a"
+WARN = "#ffb300"
+ERROR = "#ff3355"
+ERROR_DIM = "#7a1630"  # the other half of an alert's flash
 
 MARGIN = 10
 HEADER = 46
@@ -50,6 +58,22 @@ BODY = pygame.Rect(MARGIN, HEADER + 8, WIDTH - 2 * MARGIN, TABS.top - HEADER - 1
 ROWS = 7  # on NEARBY, each tall enough to tap
 LOW_BATTERY = 20  # percent, as the handheld's screen
 HOT = 65  # degrees C, as LED3's orange
+# The darker neons, lifted for small text.
+TINTS = {VIOLET: "#cba3ff", BLUE: "#8fb8ff", MAGENTA: "#ff7ae6"}
+CUT = 10  # a panel's two cut corners
+HALO = 18  # how far a glow reaches
+# Each page's own color, on its tab and its title.
+ACCENTS = {
+    "GLANCE": CYAN,
+    "DRIVE": CYAN,
+    "NEARBY": MAGENTA,
+    "DEVICE": MAGENTA,
+    "CHANNELS": VIOLET,
+    "RADIOS": BLUE,
+    "ALERTS": MAGENTA,
+    "SKY": BLUE,
+    "SYSTEM": VIOLET,
+}
 
 
 @dataclass(frozen=True)
@@ -78,33 +102,77 @@ def words(text: str, size: int, color: str) -> pygame.Surface:
     return font(size).render(text, False, color)
 
 
+@functools.cache
+def mix(color: str, other: str, share: float) -> pygame.Color:
+    """A color with a share of another in it."""
+    return pygame.Color(color).lerp(other, share)
+
+
+def blurred(shape: pygame.Surface, strength: int = 2) -> pygame.Surface:
+    """A shape's glow: itself, shrunk and grown back, laid over itself to brighten."""
+    width, height = shape.get_size()
+    small = pygame.transform.smoothscale(shape, (max(1, width // 6), max(1, height // 6)))
+    soft = pygame.transform.smoothscale(small, (width, height))
+    glowing = soft.copy()
+    for _ in range(strength - 1):
+        glowing.blit(soft, (0, 0))
+    return glowing
+
+
 @functools.lru_cache(maxsize=64)
 def glow(text: str, size: int, color: str) -> pygame.Surface:
-    """The text's halo, as the console's text-shadow: itself, blurred."""
+    """The text's halo, as a neon tube's."""
     lit = words(text, size, color)
-    halo = pygame.Surface((lit.get_width() + 24, lit.get_height() + 24), pygame.SRCALPHA)
-    halo.blit(lit, (12, 12))
-    small = pygame.transform.smoothscale(halo, (max(1, halo.get_width() // 6), max(1, halo.get_height() // 6)))
-    halo = pygame.transform.smoothscale(small, halo.get_size())
-    halo.set_alpha(120)
-    return halo
+    halo = pygame.Surface((lit.get_width() + 2 * HALO, lit.get_height() + 2 * HALO), pygame.SRCALPHA)
+    halo.blit(lit, (HALO, HALO))
+    return blurred(halo)
+
+
+@functools.lru_cache(maxsize=256)
+def fade(size: tuple[int, int], top: str, bottom: str, share: float) -> pygame.Surface:
+    """A block that runs from one color down to a share of another."""
+    ends = pygame.Surface((1, 2))
+    ends.set_at((0, 0), pygame.Color(top))
+    ends.set_at((0, 1), mix(top, bottom, share))
+    return pygame.transform.smoothscale(ends, size)
+
+
+def neon_bar(screen: pygame.Surface, box: pygame.Rect, color: str) -> None:
+    """A chart's bar: bright at the top, with a white-hot cap."""
+    if box.width > 0 and box.height > 0:
+        screen.blit(fade(box.size, color, BACKGROUND, 0.65), box)
+        pygame.draw.rect(screen, mix(color, BRIGHT, 0.6), (box.left, box.top, box.width, min(2, box.height)))
+
+
+@functools.cache
+def backdrop() -> pygame.Surface:
+    """Night over a grid that runs to the horizon."""
+    scene = fade(SIZE, BACKGROUND, VIOLET, 0.16).copy()
+    horizon = HEIGHT // 2 + 20
+    line = mix(BACKGROUND, VIOLET, 0.34)
+    for across in range(-1400, 1401, 100):
+        pygame.draw.aaline(scene, line, (WIDTH // 2 + across // 8, horizon), (WIDTH // 2 + across, HEIGHT))
+    for step in range(9):
+        down = horizon + round((HEIGHT - horizon) * (step / 8) ** 2)
+        pygame.draw.line(scene, line, (0, down), (WIDTH, down))
+    return scene
 
 
 @functools.cache
 def scanlines() -> pygame.Surface:
     lines = pygame.Surface(SIZE, pygame.SRCALPHA)
     for top in range(0, HEIGHT, 3):
-        pygame.draw.line(lines, (0, 0, 0, 24), (0, top), (WIDTH, top))
+        pygame.draw.line(lines, (0, 0, 0, 40), (0, top), (WIDTH, top))
     return lines
 
 
 @functools.cache
 def rainbow() -> pygame.Surface:
-    """The console's 2 px gradient along the top."""
-    strip = pygame.Surface((4, 1))
-    for left, color in enumerate((VIOLET, BLUE, "#b98af0", VIOLET)):
+    """The strip of neon along the top."""
+    strip = pygame.Surface((5, 1))
+    for left, color in enumerate((MAGENTA, VIOLET, CYAN, BLUE, MAGENTA)):
         strip.set_at((left, 0), color)
-    return pygame.transform.smoothscale(strip, (WIDTH, 2))
+    return pygame.transform.smoothscale(strip, (WIDTH, 3))
 
 
 def write(
@@ -115,15 +183,23 @@ def write(
     color: str = TEXT,
     *,
     anchor: str = "topleft",
-    halo=False,
+    halo: str = "",
 ) -> pygame.Rect:
-    """Text with the named corner (or side) of its box at a point."""
+    """Text with the named corner (or side) of its box at a point, and a glow
+    of the halo's color around it."""
     lit = words(text, size, color)
     box = lit.get_rect(**{anchor: at})
     if halo:
-        screen.blit(glow(text, size, color), (box.left - 12, box.top - 12))
+        screen.blit(glow(text, size, halo), (box.left - HALO, box.top - HALO))
     screen.blit(lit, box)
     return box
+
+
+def glitched(screen: pygame.Surface, text: str, at: tuple[float, float], size: int, color: str) -> pygame.Rect:
+    """Text with its magenta and cyan slipped apart, from the middle of its left side."""
+    write(screen, text, (at[0] - 2, at[1]), size, MAGENTA, anchor="midleft", halo=color)
+    write(screen, text, (at[0] + 2, at[1]), size, CYAN, anchor="midleft")
+    return write(screen, text, at, size, BRIGHT, anchor="midleft")
 
 
 def fit(text: str, size: int, width: int) -> str:
@@ -137,22 +213,45 @@ def fit(text: str, size: int, width: int) -> str:
     return text + ".."
 
 
-def panel(screen: pygame.Surface, box: pygame.Rect, title: str = "", note: str = "", edge: str = LINE) -> None:
-    pygame.draw.rect(screen, PANEL, box, border_radius=5)
-    pygame.draw.rect(screen, edge, box, width=1, border_radius=5)
+@functools.lru_cache(maxsize=128)
+def frame(size: tuple[int, int], edge: str) -> pygame.Surface:
+    """A panel's box: two corners cut, its edge glowing inwards, two corners lit."""
+    width, height = size
+    right, bottom = width - 1, height - 1
+    outline = ((CUT, 0), (right, 0), (right, bottom - CUT), (right - CUT, bottom), (0, bottom), (0, CUT))
+    box = pygame.Surface(size, pygame.SRCALPHA)
+    pygame.draw.polygon(box, PANEL, outline)
+    light = pygame.Surface(size, pygame.SRCALPHA)
+    pygame.draw.polygon(light, edge, outline, width=3)
+    light = blurred(light, 1)
+    light.set_alpha(150)
+    inside = pygame.mask.from_surface(box).to_surface(setcolor=(255, 255, 255, 255), unsetcolor=(0, 0, 0, 0))
+    box.blit(light, (0, 0))
+    box.blit(inside, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+    pygame.draw.polygon(box, mix(PANEL, edge, 0.6), outline, width=1)
+    reach = min(26, width // 4, height // 3)
+    pygame.draw.lines(box, edge, False, ((0, CUT + reach), (0, CUT), (CUT, 0), (CUT + reach, 0)), width=2)
+    low = ((right, bottom - CUT - reach), (right, bottom - CUT), (right - CUT, bottom), (right - CUT - reach, bottom))
+    pygame.draw.lines(box, edge, False, low, width=2)
+    return box
+
+
+def panel(screen: pygame.Surface, box: pygame.Rect, title: str = "", note: str = "", edge: str = VIOLET) -> None:
+    screen.blit(frame(box.size, edge), box)
     if title:
-        write(screen, title, (box.left + 12, box.top + 8), 18, DIM)
+        write(screen, title, (box.left + 14, box.top + 8), 18, TINTS.get(edge, edge))
     if note:
-        write(screen, note, (box.right - 12, box.top + 8), 18, FAINT, anchor="topright")
+        write(screen, note, (box.right - 12, box.top + 8), 18, DIM, anchor="topright")
 
 
 def tile(
     screen: pygame.Surface, box: pygame.Rect, label: str, value: str, note: str, color: str, size: int = 56
 ) -> None:
-    panel(screen, box, label)
+    edge = VIOLET if color in (TEXT, FAINT) else color
+    panel(screen, box, label, edge=edge)
     while size > 32 and font(size).size(value)[0] > box.width - 20:
         size -= 8
-    write(screen, value, (box.left + 12, box.centery + 2), size, color, anchor="midleft", halo=True)
+    write(screen, value, (box.left + 12, box.centery + 2), size, color, anchor="midleft", halo=edge)
     write(screen, fit(note, 18, box.width - 20), (box.left + 12, box.bottom - 8), 18, DIM, anchor="bottomleft")
 
 
@@ -196,15 +295,15 @@ def serious(event: Event, now: float) -> bool:
     return (event.severity or 0) >= MEDIUM and now - event.when < 120
 
 
-def header(screen: pygame.Surface, snap: Snapshot, name: str) -> None:
+def header(screen: pygame.Surface, snap: Snapshot, name: str, accent: str) -> None:
     pygame.draw.rect(screen, RAISED, (0, 0, WIDTH, HEADER))
-    pygame.draw.line(screen, LINE_BRIGHT, (0, HEADER), (WIDTH, HEADER))
+    pygame.draw.line(screen, accent, (0, HEADER), (WIDTH, HEADER))
     screen.blit(rainbow(), (0, 0))
-    title = write(screen, name, (MARGIN + 2, 25), 32, TEXT, anchor="midleft", halo=True)
+    title = glitched(screen, name, (MARGIN + 4, 25), 32, accent)
     label, color = mode(snap)
     chip = words(label, 18, color).get_rect(midleft=(title.right + 26, 25))
     pygame.draw.rect(screen, color, chip.inflate(16, 8), width=1, border_radius=3)
-    write(screen, label, chip.topleft, 18, color)
+    write(screen, label, chip.topleft, 18, color, halo=color)
 
     synced = snap.system.clock_synced
     clock = clock_text(snap.now) + ("" if synced else "?")
@@ -224,16 +323,21 @@ def tabs(screen: pygame.Surface, page: str) -> Buttons:
     for index, name in enumerate(PAGES):
         box = pygame.Rect(index * width, TABS.top, width, TABS.height)
         here = name == page or (name, page) == ("NEARBY", "DEVICE")
-        pygame.draw.rect(screen, RAISED if here else BACKGROUND, box)
-        pygame.draw.line(screen, BLUE if here else LINE_BRIGHT, box.topleft, box.topright, 3 if here else 1)
-        write(screen, name, box.center, 20, TEXT if here else DIM, anchor="center", halo=here)
+        accent = ACCENTS[name]
+        if here:
+            screen.blit(fade(box.size, LINE_BRIGHT, BACKGROUND, 1), box)
+        else:
+            pygame.draw.rect(screen, BACKGROUND, box)
+        pygame.draw.line(screen, accent if here else LINE_BRIGHT, box.topleft, box.topright, 3 if here else 1)
+        ink = BRIGHT if here else TINTS.get(accent, accent)
+        write(screen, name, box.center, 20, ink, anchor="center", halo=accent if here else "")
         buttons.append((box, f"page:{name}"))
     return buttons
 
 
 def minute_bars(screen: pygame.Surface, box: pygame.Rect, title: str, counts: tuple[int, ...], color: str) -> None:
     """New devices per minute, now on the right, on a scale of its own."""
-    panel(screen, box, title, f"{counts[-1] if counts else 0} this minute")
+    panel(screen, box, title, f"{counts[-1] if counts else 0} this minute", edge=color)
     plot = pygame.Rect(box.left + 12, box.top + 32, box.width - 62, box.height - 42)
     top = max(5, *counts) if counts else 5
     pygame.draw.line(screen, LINE, plot.topleft, plot.topright)
@@ -245,7 +349,7 @@ def minute_bars(screen: pygame.Surface, box: pygame.Rect, title: str, counts: tu
             height = max(2, round(count / top * plot.height))
             left = plot.right - round((back + 1) * step)
             bar = pygame.Rect(left, plot.bottom - height, round(step) - 2, height)
-            pygame.draw.rect(screen, color, bar, border_top_left_radius=2, border_top_right_radius=2)
+            neon_bar(screen, bar, color)
 
 
 def radio_rows(screen: pygame.Surface, box: pygame.Rect, radios: tuple[Radio, ...], off: bool) -> None:
@@ -271,7 +375,7 @@ def strip(screen: pygame.Surface, box: pygame.Rect, snap: Snapshot) -> None:
     alerts, wrong = snap.alerts, troubles(snap)
     if alerts:
         flash = int(snap.now) % 2 == 0
-        pygame.draw.rect(screen, ERROR if flash else "#4a2630", box, border_radius=5)
+        pygame.draw.rect(screen, ERROR if flash else ERROR_DIM, box, border_radius=5)
         more = f"  +{len(alerts) - 1} more" if len(alerts) > 1 else ""
         signal = f"  {alerts[0].signal} dBm" if alerts[0].signal else ""
         text = fit(alert_label(alerts[0].alert) + signal + more, 24, box.width - 24)
@@ -313,8 +417,8 @@ def draw_drive(screen: pygame.Surface, snap: Snapshot, view: View) -> Buttons:
     gap, height = 8, 132
     width = (BODY.width - 3 * gap) // 4
     boxes = [pygame.Rect(BODY.left + index * (width + gap), BODY.top, width, height) for index in range(4)]
-    tile(screen, boxes[0], "WI-FI", f"{snap.wifi_total:,}", f"{snap.heard('wifi')} last minute", BLUE)
-    tile(screen, boxes[1], "BLUETOOTH", f"{snap.bluetooth_total:,}", f"{snap.heard('bluetooth')} last minute", VIOLET)
+    tile(screen, boxes[0], "WI-FI", f"{snap.wifi_total:,}", f"{snap.heard('wifi')} last minute", CYAN)
+    tile(screen, boxes[1], "BLUETOOTH", f"{snap.bluetooth_total:,}", f"{snap.heard('bluetooth')} last minute", MAGENTA)
     word, color = fix(snap)
     tile(screen, boxes[2], "GPS", word, f"{snap.gps.used} of {snap.gps.seen} sats", color)
     speed = "--" if snap.gps.speed is None else f"{snap.gps.speed:.0f}"
@@ -325,8 +429,8 @@ def draw_drive(screen: pygame.Surface, snap: Snapshot, view: View) -> Buttons:
     chart_width = 2 * width + gap + 60
     half = (middle.height - gap) // 2
     upper = pygame.Rect(middle.left, middle.top, chart_width, half)
-    minute_bars(screen, upper, "NEW WI-FI, 30 MIN", snap.wifi_minutes, BLUE)
-    minute_bars(screen, upper.move(0, half + gap), "NEW BLUETOOTH, 30 MIN", snap.bluetooth_minutes, VIOLET)
+    minute_bars(screen, upper, "NEW WI-FI, 30 MIN", snap.wifi_minutes, CYAN)
+    minute_bars(screen, upper.move(0, half + gap), "NEW BLUETOOTH, 30 MIN", snap.bluetooth_minutes, MAGENTA)
     left = middle.left + chart_width + gap
     radio_rows(
         screen,
@@ -350,19 +454,22 @@ def compass(heading: float | None) -> str:
     return ("N", "NE", "E", "SE", "S", "SW", "W", "NW")[round(heading / 45) % 8]
 
 
+# Weak to strong, for a signal's bars.
+RAMP = (VIOLET, VIOLET, BLUE, CYAN, CYAN)
+
+
 def signal_bars(screen: pygame.Surface, at: tuple[int, int], signal: int | None) -> None:
     """Five bars from -90 to -50 dBm, from their bottom left corner."""
     full = 0 if signal is None else min(5, max(1, (signal + 100) // 10))
     for index in range(5):
         height = 5 + 4 * index
         bar = pygame.Rect(at[0] + index * 8, at[1] - height, 6, height)
-        pygame.draw.rect(screen, BLUE if index < full else LINE_BRIGHT, bar)
+        pygame.draw.rect(screen, RAMP[full - 1] if index < full else LINE_BRIGHT, bar)
 
 
 def button(screen: pygame.Surface, box: pygame.Rect, text: str, on: bool = False) -> None:
-    pygame.draw.rect(screen, RAISED, box, border_radius=4)
-    pygame.draw.rect(screen, BLUE if on else LINE_BRIGHT, box, width=1, border_radius=4)
-    write(screen, text, box.center, 20, TEXT if on else DIM, anchor="center")
+    screen.blit(frame(box.size, CYAN if on else LINE_BRIGHT), box)
+    write(screen, text, box.center, 20, BRIGHT if on else DIM, anchor="center", halo=CYAN if on else "")
 
 
 def ordered(devices: tuple[Device, ...], strongest: bool) -> list[Device]:
@@ -400,7 +507,7 @@ def draw_nearby(screen: pygame.Surface, snap: Snapshot, view: View) -> Buttons:
         middle = top + height // 2
         if index:
             pygame.draw.line(screen, LINE, (table.left + 8, top), (table.right - 8, top))
-        color = ERROR if device.alert else (BLUE if device.phy == "wifi" else VIOLET)
+        color = ERROR if device.alert else (CYAN if device.phy == "wifi" else MAGENTA)
         pygame.draw.rect(screen, color, (table.left + 8, top + 6, 4, height - 11))
         rows.append((pygame.Rect(table.left, top, table.width, height), f"open:{device.key}"))
         name = f"! {alert_label(device.alert)}" if device.alert else device.name
@@ -418,6 +525,17 @@ def draw_nearby(screen: pygame.Surface, snap: Snapshot, view: View) -> Buttons:
     return [(newest, "sort:newest"), (strongest, "sort:strongest"), (up, "rows:up"), (down, "rows:down")] + rows
 
 
+@functools.cache
+def orb(color: str) -> pygame.Surface:
+    """A lit dot, 8 pixels across its radius, in its glow."""
+    lamp = pygame.Surface((48, 48), pygame.SRCALPHA)
+    pygame.draw.circle(lamp, color, (24, 24), 11)
+    lamp = blurred(lamp)
+    pygame.draw.circle(lamp, color, (24, 24), 8)
+    pygame.draw.circle(lamp, mix(color, BRIGHT, 0.7), (22, 22), 3)
+    return lamp
+
+
 def sky_point(sat: Satellite, center: tuple[int, int], radius: int) -> tuple[int, int]:
     """Where a satellite is on the plot: north up, overhead in the middle."""
     out = radius * (90 - min(90.0, max(0.0, sat.elevation))) / 90
@@ -427,21 +545,25 @@ def sky_point(sat: Satellite, center: tuple[int, int], radius: int) -> tuple[int
 
 def draw_sky(screen: pygame.Surface, snap: Snapshot, view: View) -> Buttons:
     plot = pygame.Rect(BODY.left, BODY.top, BODY.height, BODY.height)
-    panel(screen, plot)
+    panel(screen, plot, edge=BLUE)
     center, radius = plot.center, plot.width // 2 - 30
     for part in (1, 2, 3):
-        pygame.draw.circle(screen, LINE_BRIGHT if part == 3 else LINE, center, radius * part // 3, width=1)
+        pygame.draw.circle(screen, mix(PANEL, BLUE, 0.3 * part), center, radius * part // 3, width=1)
     pygame.draw.line(screen, LINE, (center[0] - radius, center[1]), (center[0] + radius, center[1]))
     pygame.draw.line(screen, LINE, (center[0], center[1] - radius), (center[0], center[1] + radius))
     for text, across, down in (("N", 0, -1), ("E", 1, 0), ("S", 0, 1), ("W", -1, 0)):
         at = center[0] + across * (radius + 15), center[1] + down * (radius + 15)
-        write(screen, text, at, 20, DIM, anchor="center")
+        write(screen, text, at, 20, BRIGHT if text == "N" else DIM, anchor="center", halo=MAGENTA if text == "N" else "")
     # gpsd gives 0, 0 for a satellite it can't place yet.
     placed = [sat for sat in snap.gps.satellites if sat.azimuth or sat.elevation]
     for sat in placed:
         at = sky_point(sat, center, radius)
-        pygame.draw.circle(screen, PANEL, at, 10)
-        pygame.draw.circle(screen, OK if sat.used else FAINT, at, 8, width=0 if sat.used else 2)
+        if sat.used:
+            lamp = orb(OK)
+            screen.blit(lamp, lamp.get_rect(center=at))
+        else:
+            pygame.draw.circle(screen, PANEL, at, 10)
+            pygame.draw.circle(screen, FAINT, at, 8, width=2)
     if not placed:
         write(screen, "Looking for satellites ...", center, 20, WARN, anchor="center")
 
@@ -504,13 +626,13 @@ def draw_system(screen: pygame.Surface, snap: Snapshot, view: View) -> Buttons:
     width = (BODY.width - gap) // 2
     for index, (title, *rows) in enumerate(columns):
         box = pygame.Rect(BODY.left + index * (width + gap), BODY.top, width, BODY.height - foot - gap)
-        panel(screen, box, title)
+        panel(screen, box, title, edge=(CYAN, MAGENTA)[index])
         for row, (label, value, bad) in enumerate(rows):
             middle = box.top + 50 + row * 32
             write(screen, label, (box.left + 12, middle), 20, DIM, anchor="midleft")
             write(screen, value, (box.right - 12, middle), 20, ERROR if bad else TEXT, anchor="midright")
     box = pygame.Rect(BODY.left, BODY.bottom - foot, BODY.width, foot)
-    panel(screen, box, edge=ERROR if wrong else LINE)
+    panel(screen, box, edge=ERROR if wrong else VIOLET)
     text = fit("CHECK: " + ", ".join(wrong) if wrong else "Nothing needs a look.", 20, box.width - 24)
     write(screen, text, (box.left + 12, box.centery), 20, ERROR if wrong else OK, anchor="midleft")
     return []
@@ -526,7 +648,7 @@ def notice(screen: pygame.Surface, box: pygame.Rect, text: str, idle: str) -> No
 def signal_history(screen: pygame.Surface, box: pygame.Rect, levels: tuple[int | None, ...]) -> None:
     """A minute of signal, a bar a second from -100 to -30 dBm, now on the
     right; a gap is a second it wasn't heard."""
-    panel(screen, box, "SIGNAL, LAST MINUTE", "dBm")
+    panel(screen, box, "SIGNAL, LAST MINUTE", "dBm", edge=CYAN)
     plot = pygame.Rect(box.left + 50, box.top + 40, box.width - 62, box.height - 52)
     for level in (-40, -60, -80):
         height = plot.bottom - round((level + 100) / 70 * plot.height)
@@ -538,7 +660,7 @@ def signal_history(screen: pygame.Surface, box: pygame.Rect, levels: tuple[int |
         if level is not None:
             height = max(2, round((min(-30, max(-100, level)) + 100) / 70 * plot.height))
             bar = pygame.Rect(plot.right - round((back + 1) * step), plot.bottom - height, round(step) - 2, height)
-            pygame.draw.rect(screen, BLUE, bar, border_top_left_radius=2, border_top_right_radius=2)
+            neon_bar(screen, bar, RAMP[min(4, max(0, (level + 90) // 10))])
 
 
 def draw_device(screen: pygame.Surface, snap: Snapshot, view: View) -> Buttons:
@@ -575,7 +697,7 @@ def draw_device(screen: pygame.Surface, snap: Snapshot, view: View) -> Buttons:
         28,
         color,
         anchor="midleft",
-        halo=True,
+        halo=ERROR if device.alert else MAGENTA,
     )
 
     top, gap = back.bottom + 8, 8
@@ -615,11 +737,11 @@ def draw_device(screen: pygame.Surface, snap: Snapshot, view: View) -> Buttons:
     return buttons
 
 
-def band_bars(screen: pygame.Surface, box: pygame.Rect, title: str, channels: list[Channel], locked: set[int]) -> None:
+def band_bars(screen: pygame.Surface, box: pygame.Rect, title: str, channels: list[Channel], locked: set[int], color: str) -> None:
     """A band's traffic by channel, with the networks heard on each above its
     bar. A channel a radio is locked to is in the theme's warning color."""
     networks = sum(channel.networks for channel in channels)
-    panel(screen, box, title, f"{networks} networks")
+    panel(screen, box, title, f"{networks} networks", edge=color)
     plot = pygame.Rect(box.left + 12, box.top + 54, box.width - 24, box.height - 80)
     pygame.draw.line(screen, LINE_BRIGHT, plot.bottomleft, plot.bottomright)
     if not channels:
@@ -634,7 +756,7 @@ def band_bars(screen: pygame.Surface, box: pygame.Rect, title: str, channels: li
         bar.midbottom = middle, plot.bottom
         held = channel.number in locked
         if height:
-            pygame.draw.rect(screen, WARN if held else BLUE, bar, border_top_left_radius=3, border_top_right_radius=3)
+            neon_bar(screen, bar, WARN if held else color)
         if channel.networks:
             write(screen, str(channel.networks), (middle, plot.bottom - height - 3), 16, TEXT, anchor="midbottom")
         write(screen, str(channel.number), (middle, plot.bottom + 4), 16, WARN if held else DIM, anchor="midtop")
@@ -646,8 +768,8 @@ def draw_channels(screen: pygame.Surface, snap: Snapshot, view: View) -> Buttons
     high = [channel for channel in snap.channels if channel.band != "2.4"]
     locked = {int(radio.channel) for radio in snap.radios if radio.channel.isdigit()}
     upper = pygame.Rect(BODY.left, BODY.top, BODY.width, height)
-    band_bars(screen, upper, "2.4 GHz", low, locked)
-    band_bars(screen, upper.move(0, height + 8), "5 GHz", high, locked)
+    band_bars(screen, upper, "2.4 GHz", low, locked, CYAN)
+    band_bars(screen, upper.move(0, height + 8), "5 GHz", high, locked, VIOLET)
     key = "Bar: packets in the last minute, each band to its own scale. Number: networks heard."
     write(screen, key, (BODY.left + 2, BODY.bottom), 16, FAINT, anchor="bottomleft")
     return []
@@ -672,7 +794,7 @@ def draw_radios(screen: pygame.Surface, snap: Snapshot, view: View) -> Buttons:
         box = pygame.Rect(BODY.left, BODY.top + index * (height + gap), BODY.width, height)
         good = radio.state == "ok"
         color = OK if good else (FAINT if off else WARN if radio.state == "paused" else ERROR)
-        panel(screen, box, edge=LINE if good or off else color)
+        panel(screen, box, edge=BLUE if good or off else color)
         pygame.draw.circle(screen, color, (box.left + 20, box.top + 26), 6, width=0 if good else 2)
         label = write(screen, radio.label, (box.left + 38, box.top + 26), 28, TEXT, anchor="midleft")
         state = "off" if off else radio.state
@@ -703,7 +825,7 @@ def draw_radios(screen: pygame.Surface, snap: Snapshot, view: View) -> Buttons:
 def event_rows(
     screen: pygame.Surface, box: pygame.Rect, title: str, note: str, events: tuple[Event, ...], now: float, idle: str
 ) -> None:
-    panel(screen, box, title, note)
+    panel(screen, box, title, note, edge=MAGENTA)
     rows = (box.height - 36) // 25
     if not events:
         write(screen, idle, (box.left + 12, box.top + 48), 18, FAINT, anchor="midleft")
@@ -769,7 +891,10 @@ def switches(snap: Snapshot) -> tuple[tuple[str, bool], ...]:
 def switch(screen: pygame.Surface, box: pygame.Rect, text: str, good: bool) -> None:
     """Green with its knob on the right, or red with it on the left: told
     apart without the color too."""
-    pygame.draw.rect(screen, OK if good else ERROR, box, border_radius=8)
+    color = OK if good else ERROR
+    shine = box.inflate(8, 8)
+    pygame.draw.rect(screen, mix(BACKGROUND, color, 0.35), shine, border_radius=11)
+    pygame.draw.rect(screen, color, box, border_radius=8)
     knob = pygame.Rect(0, box.top + 6, 30, box.height - 12)
     if good:
         knob.right = box.right - 6
@@ -785,10 +910,12 @@ def draw_glance(screen: pygame.Surface, snap: Snapshot, view: View) -> Buttons:
     it is one button, to the detailed pages."""
     text, color = headline(snap)
     if snap.alerts and int(snap.now) % 2:
-        color = "#8a3a4a"
+        color = ERROR_DIM
     band = pygame.Rect(0, 0, WIDTH, 100)
     pygame.draw.rect(screen, color, band)
-    ink = BRIGHT if color not in (OK, WARN) else BACKGROUND
+    for below, share in enumerate((0.6, 0.42, 0.28, 0.17, 0.08)):  # its light on what's under it
+        pygame.draw.rect(screen, mix(BACKGROUND, color, share), (0, band.bottom + 2 * below, WIDTH, 2))
+    ink = BACKGROUND if color in (OK, WARN, ERROR) else BRIGHT
     clock = clock_text(snap.now)
     left = write(screen, clock, (WIDTH - 16, band.centery), 48, ink, anchor="midright").left
     size = next((size for size in (64, 48, 32) if font(size).size(text)[0] <= left - 40), 32)
@@ -796,15 +923,15 @@ def draw_glance(screen: pygame.Surface, snap: Snapshot, view: View) -> Buttons:
 
     off = parked(snap)
     counters = (
-        ("WI-FI", snap.wifi_total, snap.wifi_minutes, BLUE, 16, 440),
-        ("BLUETOOTH", snap.bluetooth_total, snap.bluetooth_minutes, VIOLET, 500, 284),
+        ("WI-FI", snap.wifi_total, snap.wifi_minutes, CYAN, 16, 440),
+        ("BLUETOOTH", snap.bluetooth_total, snap.bluetooth_minutes, MAGENTA, 500, 284),
     )
     for label, total, minutes, mark, across, width in counters:
         pygame.draw.rect(screen, mark, (across, 122, 10, 32))
-        write(screen, label, (across + 22, 138), 32, TEXT, anchor="midleft")
+        write(screen, label, (across + 22, 138), 32, mark, anchor="midleft", halo=mark)
         value = f"{total:,}"
         size = next((size for size in (160, 128, 96, 64) if font(size).size(value)[0] <= width), 64)
-        write(screen, value, (across, 242), size, DIM if off else BRIGHT, anchor="midleft")
+        write(screen, value, (across, 242), size, DIM if off else BRIGHT, anchor="midleft", halo="" if off else mark)
         fresh = sum(minutes[-2:])  # the last one to two minutes: steadier than a minute just begun
         if not off:
             write(screen, f"+{fresh:,} just now", (across, 346), 32, TEXT, anchor="midleft")
@@ -833,11 +960,11 @@ DRAW = {
 
 def draw(screen: pygame.Surface, snap: Snapshot, view: View, name: str) -> Buttons:
     """One page, and what on it can be tapped."""
-    screen.fill(BACKGROUND)
+    screen.blit(backdrop(), (0, 0))
     buttons = DRAW[view.page](screen, snap, view)
     if view.page == "GLANCE":  # the whole screen, without the bars
         return buttons
-    header(screen, snap, name)
+    header(screen, snap, name, ACCENTS[view.page])
     buttons += tabs(screen, view.page)
     screen.blit(scanlines(), (0, 0))
     return buttons
