@@ -51,7 +51,12 @@ CONFIG = Path(os.environ.get("HANDHELD_CONFIG", "/etc/wigle-pi/handheld.yaml"))
 TEXTFILE = Path(os.environ.get("PISUGAR_METRICS_FILE", "/run/node-exporter-textfile/pisugar.prom"))
 STATE_DIR = Path(os.environ.get("WIGLE_PI_STATE", "/run/wigle-pi"))
 FAKE_HWCLOCK = Path("/etc/fake-hwclock.data")
+# pisugar-server guesses these boards' charging from the voltage's trend. On
+# brick69 it said "charging" in 86 of 145 polls over 36 minutes on battery
+# (2027-01-01), and each one would restart the low-battery count.
+GUESSED_CHARGING = {"PiSugar 2 Pro"}
 DEFAULTS = {
+    "model": "PiSugar 2 (4-LEDs)",
     "poll": 30,
     "shutdown_percent": 10.0,
     "shutdown_volts": 3.50,
@@ -112,12 +117,15 @@ def parse_bool(value: str | None) -> bool | None:
     return {"true": True, "false": False}.get((value or "").strip().lower())
 
 
-def reading_from(replies: dict[str, str]) -> Reading:
+def reading_from(replies: dict[str, str], knows_charging: bool = True) -> Reading:
     """A Reading from pisugar-server's answers by name. The PiSugar 2 reports
     charging as battery_charging; newer models as battery_power_plugged.
-    Either one true means it's on external power."""
+    Either one true means it's on external power. None from a board that can
+    only guess (GUESSED_CHARGING)."""
     flags = [parse_bool(replies.get(k)) for k in ("battery_charging", "battery_power_plugged")]
-    if True in flags:
+    if not knows_charging:
+        charging = None
+    elif True in flags:
         charging = True
     elif False in flags:
         charging = False
@@ -222,8 +230,8 @@ def fake_hwclock_floor(path: Path = FAKE_HWCLOCK) -> datetime | None:
 class PiSugar:
     """pisugar-server's Unix socket: one command, one answer line."""
 
-    def __init__(self, path: str = SOCKET, timeout: float = 3.0):
-        self.path, self.timeout = path, timeout
+    def __init__(self, path: str = SOCKET, timeout: float = 3.0, knows_charging: bool = True):
+        self.path, self.timeout, self.knows_charging = path, timeout, knows_charging
 
     def ask(self, command: str) -> str | None:
         """The answer's value, or None if the server didn't answer."""
@@ -246,7 +254,7 @@ class PiSugar:
             value = self.ask(f"get {name}")
             if value is not None:
                 replies[name] = value
-        return reading_from(replies), bool(replies)
+        return reading_from(replies, self.knows_charging), bool(replies)
 
 
 def rtc_load(pisugar: PiSugar, log) -> None:
@@ -338,11 +346,12 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--rtc-load", action="store_true", help="set the clock from the RTC if it's ahead, and exit")
     args = parser.parse_args(argv)
     log = init_logging("pisugar-watch")
-    pisugar = PiSugar()
+    config = load_config()
+    pisugar = PiSugar(knows_charging=config["model"] not in GUESSED_CHARGING)
     if args.rtc_load:
         rtc_load(pisugar, log)
     else:
-        watch(pisugar, load_config(), log, stop_on_sigterm())
+        watch(pisugar, config, log, stop_on_sigterm())
 
 
 if __name__ == "__main__":

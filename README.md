@@ -321,7 +321,8 @@ The same host can be built on a Raspberry Pi Zero 2 W with a PiSugar 2
 battery and a Waveshare 2.13" e-ink display (pwnagotchi hardware), for #65.
 `bootstrap.sh` picks the board profile from `/proc/device-tree/model`
 (`pi/zero2w/pi-profile`; `PI_PROFILE` in `/etc/default/kismet-pi` overrides
-it). On brick69's Pi 3B+ the profile is `default` and nothing below runs.
+it). On brick69's Pi 3B+ the profile is `default`, and of what's below only
+`PISUGAR=1` runs there: it has a PiSugar 2 Plus (since 2026-11-29).
 
 - **`zero2w` profile** (`pi/zero2w/setup-zero2w.sh`), for 512 MB: swap in
   zram only, never a swap file on the SD card (Raspberry Pi OS's `rpi-swap`
@@ -368,7 +369,11 @@ it). On brick69's Pi 3B+ the profile is `default` and nothing below runs.
   answers even when the board's I2C pins don't touch) go to node-exporter's
   textfile directory (and so through
   vmagent), and after 4 polls in a row at or under 10 % (or 3.5 V) with
-  nothing charging it, it powers the Pi off cleanly. pisugar-server's own
+  nothing charging it, it powers the Pi off cleanly. On a `PiSugar 2 Pro` model
+  (the 2 Plus) pisugar-server only guesses the charging from the voltage's
+  trend, and was wrong in 86 of 145 polls on battery: there it's ignored, with no
+  `pi_battery_charging`, so low readings count even on a charger (which
+  lifts the voltage). pisugar-server's own
   safe shutdown is set at 5 % as a backstop, and `pisugar-poweroff` cuts the
   battery's output at the end of a shutdown, so a halted Pi and its dongles
   don't run it flat. The PiSugar's RTC is the clock's fallback:
@@ -379,7 +384,10 @@ it). On brick69's Pi 3B+ the profile is `default` and nothing below runs.
   lines a second, which rotated the whole 64 MB journal every 40 minutes.
 
 Their settings (panel model `epd2in13_V2`/`V3`/`V4`, refresh cadence,
-shutdown thresholds, the PiSugar 2's LED variant) are in
+shutdown thresholds, the PiSugar's model: `PiSugar 2 (4-LEDs)` or
+`(2-LEDs)` for a PiSugar 2, `PiSugar 2 Pro` for a 2 Plus or 2 Pro, the IP5312
+boards like brick69's, where `pisugar-poweroff` stays off: it left the Pi
+without power until the battery was unplugged) are in
 `/etc/wigle-pi/handheld.yaml`, installed from `pi/handheld.example.yaml`
 when missing. The software is built and unit tested; the bench prototype
 (power under load, memory with all three Kismet sources) is still to come.

@@ -52,6 +52,14 @@ def test_either_power_flag_means_charging():
     assert pw.reading_from({"battery_power_plugged": "false"}).charging is False
 
 
+def test_a_guessed_charging_flag_is_left_out():
+    replies = {"battery": "8.0", "battery_v": "3.55", "battery_charging": "true", "battery_power_plugged": "true"}
+    reading = pw.reading_from(replies, knows_charging=False)
+    assert reading == pw.Reading(8.0, 3.55, None)
+    guard = pw.ShutdownGuard(10, 3.5, 4)
+    assert [guard.update(reading) for _ in range(4)] == [False, False, False, True]
+
+
 def low(percent=8.0, volts=3.6, charging=False):
     return pw.Reading(percent, volts, charging)
 
@@ -179,7 +187,7 @@ def test_config_defaults_and_overrides(tmp_path):
     config = pw.load_config(conf)
     assert config["shutdown_percent"] == 15
     assert config["readings"] == pw.DEFAULTS["readings"]
-    assert "unknown" not in config and "model" not in config
+    assert config["model"] == "PiSugar 2 (2-LEDs)" and "unknown" not in config
     assert pw.load_config(tmp_path / "missing") == pw.DEFAULTS
 
 
