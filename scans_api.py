@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import brick_observe
@@ -35,15 +36,15 @@ class ScansCollector(Collector):
     def __init__(self, scans: ScanDB) -> None:
         self.scans = scans
 
-    def describe(self):
+    def describe(self) -> list[GaugeMetricFamily]:
         return []  # registering must not read the database
 
-    def collect(self):
+    def collect(self) -> Iterator[GaugeMetricFamily]:
         summary = self.scans.summary()
         yield GaugeMetricFamily("wigle_scans_devices", "Devices in the scans database.", value=summary["devices"])
         drives = GaugeMetricFamily("wigle_scans_drives", "Drive files in the scans database.", labels=["pi"])
-        for pi in summary["pis"]:
-            drives.add_metric([pi["pi"]], pi["drives"])
+        for row in summary["pis"]:
+            drives.add_metric([row["pi"]], row["drives"])
         yield drives
 
 

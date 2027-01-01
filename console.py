@@ -31,6 +31,7 @@ brick_observe.instrument_requests(
         urlsplit(stats.LOKI_URL).hostname: "loki",
         urlsplit(stats.PROMETHEUS_URL).hostname: "prometheus",
     }
+    | ({urlsplit(SCANS_URL).hostname: "scans"} if SCANS_URL else {})
 )
 
 app = Flask(__name__)
@@ -106,7 +107,7 @@ def api_status():
     return jsonify({**stats.collect(), "follows": _follows})
 
 
-def _ask_scans(path: str, params: Mapping[str, str] | None = None):
+def _ask_scans(path: str, params: Mapping[str, str] | None = None) -> Response | tuple[Response, int]:
     """wigle-scans' answer, passed on. Only what the Search tab needs has a
     route here: adding drives stays inside the cluster."""
     if not SCANS_URL:

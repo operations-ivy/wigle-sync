@@ -116,7 +116,8 @@ def test_filters_by_type_pi_and_days(filled):
 
 def test_pages_keep_the_whole_count(filled):
     page = filled.search(Search(limit=1, offset=1))
-    assert page["total"] == 3 and len(page["devices"]) == 1
+    assert page["total"] == 3
+    assert len(page["devices"]) == 1
 
 
 def test_no_signal_and_no_fix_are_unknown_not_zero(filled):
@@ -134,7 +135,9 @@ def test_adding_a_drive_again_changes_nothing(filled, add):
 def test_a_refused_file_is_noted_so_its_not_sent_again(scans, add):
     assert add("brick69", "bad.wiglecsv", "not a csv\n")["problems"]
     assert scans.files("brick69") == ["bad.wiglecsv"]
-    assert scans.summary()["pis"][0]["refused"] == 1 and scans.summary()["devices"] == 0
+    summary = scans.summary()
+    assert summary["pis"][0]["refused"] == 1
+    assert summary["devices"] == 0
 
 
 def test_empty_files_cut_off_ends_and_odd_bytes(scans, add):

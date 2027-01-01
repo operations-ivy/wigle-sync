@@ -217,7 +217,8 @@ def test_the_search_is_a_tab_beside_the_status(client):
 def test_the_search_says_when_its_database_is_off_or_away(client):
     import console
 
-    assert client.get("/api/scans/search?text=cafe").status_code == 503
+    with mock.patch.object(console, "SCANS_URL", ""):
+        assert client.get("/api/scans/search?text=cafe").status_code == 503
     with mock.patch.object(console, "SCANS_URL", "http://127.0.0.1:1"):
         answer = client.get("/api/scans/summary")
     assert answer.status_code == 502 and "isn't answering" in answer.get_json()["error"]

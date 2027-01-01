@@ -193,9 +193,9 @@ def _where(search: Search) -> tuple[str, list]:
     if search.pi:
         clauses.append("devices.id IN (SELECT device_id FROM heard_by WHERE pi = ?)")
         params.append(search.pi)
-    if search.pi and heard:
-        heard.append("sightings.drive_id IN (SELECT id FROM drives WHERE pi = ?)")
-        heard_params.append(search.pi)
+        if heard:
+            heard.append("sightings.drive_id IN (SELECT id FROM drives WHERE pi = ?)")
+            heard_params.append(search.pi)
     if heard:
         clauses.append(
             f"EXISTS (SELECT 1 FROM sightings WHERE sightings.device_id = devices.id AND {' AND '.join(heard)})"
@@ -303,14 +303,17 @@ class ScanDB:
         conn.executemany("INSERT INTO sightings VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", sightings)
         conn.executemany("INSERT INTO names VALUES (?, ?) ON CONFLICT DO NOTHING", names)
         conn.executemany(
-            "INSERT INTO heard_by VALUES (?, ?) ON CONFLICT DO NOTHING", [(pi, key) for key in device_ids.values()]
+            "INSERT INTO heard_by VALUES (?, ?) ON CONFLICT DO NOTHING",
+            [(pi, device_id) for device_id in device_ids.values()],
         )
         # An older drive added late (a Pi's backfill) doesn't rename a device heard since.
         conn.executemany(
             "UPDATE devices SET name = ? WHERE id = ? AND (name IS NULL OR last_seen IS NULL OR last_seen <= ?)",
             [(name, device_id, seen) for device_id, (seen, name) in latest.items()],
         )
-        conn.executemany("UPDATE devices SET auth = ? WHERE id = ?", [(auth, key) for key, auth in auths.items()])
+        conn.executemany(
+            "UPDATE devices SET auth = ? WHERE id = ?", [(auth, device_id) for device_id, auth in auths.items()]
+        )
         conn.execute(REFRESH_DEVICES, (drive_id,))
         conn.execute(
             "UPDATE drives SET (started, ended) = (SELECT min(seen), max(seen) FROM sightings WHERE drive_id = ?) "
