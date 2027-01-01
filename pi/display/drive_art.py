@@ -771,7 +771,10 @@ def switch(screen: pygame.Surface, box: pygame.Rect, text: str, good: bool) -> N
     apart without the color too."""
     pygame.draw.rect(screen, OK if good else ERROR, box, border_radius=8)
     knob = pygame.Rect(0, box.top + 6, 30, box.height - 12)
-    knob.left = box.right - 36 if good else box.left + 6
+    if good:
+        knob.right = box.right - 6
+    else:
+        knob.left = box.left + 6
     pygame.draw.rect(screen, BRIGHT, knob, border_radius=5)
     middle = (box.left + knob.left) // 2 if good else (knob.right + box.right) // 2
     write(screen, text, (middle, box.centery), 32, BACKGROUND if good else BRIGHT, anchor="center")
