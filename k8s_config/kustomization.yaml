@@ -26,6 +26,6 @@ resources:
 
 images:
   - name: whitepatrick/wigle-sync
-    newTag: 0.1.24
+    newTag: 0.1.25
   - name: whitepatrick/wigle-console
-    newTag: 0.1.32
+    newTag: 0.1.33
