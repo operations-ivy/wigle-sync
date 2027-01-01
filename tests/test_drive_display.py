@@ -7,6 +7,7 @@ import dataclasses
 import os
 import re
 import threading
+from datetime import datetime
 from unittest.mock import Mock
 
 import drive_data as data
@@ -386,3 +387,8 @@ def test_glance_comes_back_on_the_move():
     assert not display.glance_again(still, details, 999)
     assert not display.glance_again(hunting, details, 999)
     assert not display.glance_again(drive, art.View(), 999)
+
+
+@pytest.mark.parametrize("hour, text", [(0, "12:05 AM"), (9, "9:05 AM"), (12, "12:05 PM"), (16, "4:05 PM")])
+def test_a_12_hour_clock(hour, text):
+    assert art.clock_text(datetime(2027, 1, 1, hour, 5).timestamp()) == text

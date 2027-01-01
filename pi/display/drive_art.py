@@ -156,6 +156,11 @@ def tile(
     write(screen, fit(note, 18, box.width - 20), (box.left + 12, box.bottom - 8), 18, DIM, anchor="bottomleft")
 
 
+def clock_text(now: float) -> str:
+    """The time on a 12-hour clock: 4:05 PM."""
+    return time.strftime("%-I:%M %p", time.localtime(now))
+
+
 def parked(snap: Snapshot) -> bool:
     """At home with Kismet stopped, as it's meant to be there."""
     return bool(snap.system.home) and not snap.kismet_up
@@ -202,7 +207,7 @@ def header(screen: pygame.Surface, snap: Snapshot, name: str) -> None:
     write(screen, label, chip.topleft, 18, color)
 
     synced = snap.system.clock_synced
-    clock = time.strftime("%H:%M", time.localtime(snap.now)) + ("" if synced else "?")
+    clock = clock_text(snap.now) + ("" if synced else "?")
     left = write(screen, clock, (WIDTH - MARGIN - 2, 25), 32, TEXT if synced else WARN, anchor="midright").left
     battery, heat = snap.system.battery, snap.system.temperature
     if battery is not None:
@@ -762,7 +767,7 @@ def draw_glance(screen: pygame.Surface, snap: Snapshot, view: View) -> Buttons:
     band = pygame.Rect(0, 0, WIDTH, 100)
     pygame.draw.rect(screen, color, band)
     ink = BRIGHT if color not in (OK, WARN) else BACKGROUND
-    clock = time.strftime("%H:%M", time.localtime(snap.now))
+    clock = clock_text(snap.now)
     left = write(screen, clock, (WIDTH - 16, band.centery), 48, ink, anchor="midright").left
     size = next((size for size in (64, 48, 32) if font(size).size(text)[0] <= left - 40), 32)
     write(screen, fit(text, size, left - 40), (16, band.centery), size, ink, anchor="midleft")
@@ -830,5 +835,5 @@ def draw_resting(screen: pygame.Surface, snap: Snapshot) -> None:
     screen.fill("#000000")
     minute = int(snap.now // 60)
     at = 130 + minute * 97 % (WIDTH - 260), 70 + minute * 61 % (HEIGHT - 140)
-    write(screen, time.strftime("%H:%M", time.localtime(snap.now)), at, 64, DIM, anchor="center")
+    write(screen, clock_text(snap.now), at, 64, DIM, anchor="center")
     write(screen, "parked, tap to wake", (at[0], at[1] + 46), 18, DIM, anchor="center")
