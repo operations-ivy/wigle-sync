@@ -317,6 +317,9 @@ HOSTILE = data.Device("\0\n\x1b[31m" + "W" * 300 + "\u202e\U0001f600", "wifi", 0
 )
 def test_every_page_draws_and_can_be_left(screen, page, snap):
     buttons = art.draw(screen, snap, art.View(page=page), "brick69")
+    if page == "GLANCE":
+        assert buttons == [(screen.get_rect(), "page:DRIVE")], "a tap anywhere opens the details"
+        return
     assert {f"page:{name}" for name in art.PAGES} <= {action for _, action in buttons}
     assert all(screen.get_rect().contains(box) for box, _ in buttons)
     assert all(min(box.size) >= 42 for box, _ in buttons), "too small for a finger"
@@ -357,3 +360,29 @@ def test_the_unit_picks_the_renderer_that_shows_something():
     """SDL's default one leaves brick69's screen black without an error."""
     unit = (PI / "display" / "drive-display.service").read_text()
     assert "SDL_RENDER_DRIVER=opengles2" in unit and "SDL_FRAMEBUFFER_ACCELERATION=opengles2" in unit
+
+
+def test_the_headline_is_the_worst_thing():
+    calm = display.demo_snapshot(kismet_alerts=())
+    lost = dataclasses.replace(calm, gps=data.Gps(mode=1))
+    broken = dataclasses.replace(lost, radios=(data.Radio("2.4 GHz"), *calm.radios[1:]))
+    flock = dataclasses.replace(calm.devices[0], alert="flock")
+    near = dataclasses.replace(broken, devices=(flock,))
+    parked = data.Snapshot(system=data.System(home=True))
+    words = [art.headline(snap)[0] for snap in (calm, lost, broken, near, parked)]
+    assert words == ["CAPTURING", "NO GPS FIX", "2.4 GHZ RADIO MISSING", "FLOCK NEARBY", "PARKED"]
+
+
+def test_every_alert_has_glance_words():
+    assert set(art.NEARBY) == data.LED2_KINDS | {"follows"}
+
+
+def test_glance_comes_back_on_the_move():
+    drive, details = display.demo_snapshot(), art.View(page="SKY")
+    still = dataclasses.replace(drive, gps=data.Gps(3, speed=0.4))
+    hunting = dataclasses.replace(drive, hunting="wlan_mon1")
+    assert display.glance_again(drive, details, display.GLANCE_AFTER)
+    assert not display.glance_again(drive, details, 5)
+    assert not display.glance_again(still, details, 999)
+    assert not display.glance_again(hunting, details, 999)
+    assert not display.glance_again(drive, art.View(), 999)

@@ -45,6 +45,8 @@ from handheld_common import init_logging
 from handheld_common import stop_on_sigterm
 from structlog.typing import FilteringBoundLogger
 
+MOVING = 8  # mph: faster than a GPS drifts standing still
+GLANCE_AFTER = 30  # seconds untouched on the move before GLANCE is back
 REST = 600  # seconds untouched, parked at home, before the dim clock
 TICK = 50  # ms between looks for a tap
 
@@ -77,6 +79,13 @@ def tapped(event: pygame.event.Event) -> tuple[int, int] | None:
     if event.type == pygame.MOUSEBUTTONDOWN and not getattr(event, "touch", False):
         return event.pos
     return None
+
+
+def glance_again(snap: Snapshot, view: View, idle: float) -> bool:
+    """Whether to go back to GLANCE: driving, and nobody is using the
+    details. A hunt is being used."""
+    moving = (snap.gps.speed or 0) >= MOVING
+    return view.page != "GLANCE" and moving and idle >= GLANCE_AFTER and not snap.hunting
 
 
 def resting(snap: Snapshot, idle: float) -> bool:
@@ -113,6 +122,9 @@ def run(log: FilteringBoundLogger) -> None:
                 if hit.startswith("do:"):
                     _, verb, radio = hit.split(":", 2)
                     collector.command(verb, radio)
+        if glance_again(snap, view, time.monotonic() - touched):
+            view = View(strongest=view.strongest)
+            collector.focus(view.page)
         rest = resting(snap, time.monotonic() - touched)
         fresh = (snap.notice, snap.hunting, snap.detail, len(snap.channels), len(snap.messages))
         what = (int(snap.now // 60), rest) if rest else (int(snap.now), view, rest, fresh)
@@ -240,6 +252,10 @@ def demo(folder: Path) -> None:
         "alert": (dataclasses.replace(drive, devices=(alert, *drive.devices)), "DRIVE"),
         "trouble": (dataclasses.replace(drive, radios=broken, gps=Gps()), "DRIVE"),
         "parked": (parked, "DRIVE"),
+        "glance-calm": (dataclasses.replace(drive, kismet_alerts=()), "GLANCE"),
+        "glance-alert": (dataclasses.replace(drive, devices=(alert, *drive.devices)), "GLANCE"),
+        "glance-trouble": (dataclasses.replace(drive, radios=broken), "GLANCE"),
+        "glance-parked": (parked, "GLANCE"),
         "device": (drive, "DEVICE"),
         "hunt": (dataclasses.replace(drive, hunting="wlan_mon1", notice="2.4 GHz radio locked to channel 6"), "DEVICE"),
         "radios-trouble": (dataclasses.replace(drive, radios=broken), "RADIOS"),

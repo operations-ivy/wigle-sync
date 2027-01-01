@@ -26,7 +26,7 @@ from drive_data import Snapshot
 
 SIZE = WIDTH, HEIGHT = 800, 480
 FONT = "/usr/share/fonts/truetype/terminus/TerminusTTF-4.46.0.ttf"
-PAGES = ("DRIVE", "NEARBY", "CHANNELS", "RADIOS", "ALERTS", "SKY", "SYSTEM")
+PAGES = ("GLANCE", "DRIVE", "NEARBY", "CHANNELS", "RADIOS", "ALERTS", "SKY", "SYSTEM")
 
 BACKGROUND = "#111318"
 PANEL = "#161b24"
@@ -34,8 +34,9 @@ RAISED = "#1a202b"
 LINE = "#262e3b"
 LINE_BRIGHT = "#3a4350"
 TEXT = "#93b3d7"
-DIM = "#6f86a3"
-FAINT = "#5a6a80"
+BRIGHT = "#d4e3f5"  # the theme's ANSI 15: what's read at a glance
+DIM = "#8ba3c0"
+FAINT = "#6f86a3"
 BLUE = "#3e9fe1"  # Wi-Fi
 VIOLET = "#9b60e4"  # Bluetooth
 OK = "#6fb3a0"
@@ -55,7 +56,7 @@ HOT = 65  # degrees C, as LED3's orange
 class View:
     """What the taps have chosen."""
 
-    page: str = "DRIVE"
+    page: str = "GLANCE"
     strongest: bool = False  # NEARBY: by signal, not the newest first
     offset: int = 0  # NEARBY: rows paged past
     key: str = ""  # DEVICE: the one opened
@@ -93,7 +94,7 @@ def glow(text: str, size: int, color: str) -> pygame.Surface:
 def scanlines() -> pygame.Surface:
     lines = pygame.Surface(SIZE, pygame.SRCALPHA)
     for top in range(0, HEIGHT, 3):
-        pygame.draw.line(lines, (0, 0, 0, 46), (0, top), (WIDTH, top))
+        pygame.draw.line(lines, (0, 0, 0, 24), (0, top), (WIDTH, top))
     return lines
 
 
@@ -721,7 +722,85 @@ def draw_alerts(screen: pygame.Surface, snap: Snapshot, view: View) -> Buttons:
     return []
 
 
+# GLANCE's words for a device worth a look.
+NEARBY = {
+    "flock": "FLOCK NEARBY",
+    "raven": "RAVEN NEARBY",
+    "shotspotter": "SHOTSPOTTER",
+    "axon": "AXON NEARBY",
+    "follows": "FOLLOWING YOU",
+}
+
+
+def headline(snap: Snapshot) -> tuple[str, str]:
+    """The one thing to know now, and its color: an alert, what's broken,
+    no fix yet (nothing heard counts without one), or that all is well."""
+    if snap.alerts:
+        return NEARBY[snap.alerts[0].alert], ERROR
+    if wrong := troubles(snap):
+        return wrong[0].upper(), ERROR
+    if parked(snap):
+        return "PARKED", LINE_BRIGHT
+    if snap.gps.mode < 2:
+        return "NO GPS FIX", WARN
+    return "CAPTURING", OK
+
+
+def light(screen: pygame.Surface, box: pygame.Rect, text: str, color: str) -> None:
+    """A block of color with a word on it, read by its color first."""
+    pygame.draw.rect(screen, color, box, border_radius=6)
+    ink = BRIGHT if color in (LINE_BRIGHT, ERROR) else BACKGROUND
+    write(screen, text, box.center, 32, ink, anchor="center")
+
+
+def draw_glance(screen: pygame.Surface, snap: Snapshot, view: View) -> Buttons:
+    """For a second's look while driving: color, then a few big words. All of
+    it is one button, to the detailed pages."""
+    text, color = headline(snap)
+    if snap.alerts and int(snap.now) % 2:
+        color = "#8a3a4a"
+    band = pygame.Rect(0, 0, WIDTH, 100)
+    pygame.draw.rect(screen, color, band)
+    ink = BRIGHT if color not in (OK, WARN) else BACKGROUND
+    clock = time.strftime("%H:%M", time.localtime(snap.now))
+    left = write(screen, clock, (WIDTH - 16, band.centery), 48, ink, anchor="midright").left
+    size = next((size for size in (64, 48, 32) if font(size).size(text)[0] <= left - 40), 32)
+    write(screen, fit(text, size, left - 40), (16, band.centery), size, ink, anchor="midleft")
+
+    off = parked(snap)
+    counters = (
+        ("WI-FI", snap.wifi_total, snap.wifi_minutes, BLUE, 16, 440),
+        ("BLUETOOTH", snap.bluetooth_total, snap.bluetooth_minutes, VIOLET, 500, 284),
+    )
+    for label, total, minutes, mark, across, width in counters:
+        pygame.draw.rect(screen, mark, (across, 122, 10, 32))
+        write(screen, label, (across + 22, 138), 32, TEXT, anchor="midleft")
+        value = f"{total:,}"
+        size = next((size for size in (160, 128, 96, 64) if font(size).size(value)[0] <= width), 64)
+        write(screen, value, (across, 242), size, DIM if off else BRIGHT, anchor="midleft")
+        fresh = sum(minutes[-2:])  # the last one to two minutes: steadier than a minute just begun
+        if not off:
+            write(screen, f"+{fresh:,} just now", (across, 346), 32, TEXT, anchor="midleft")
+
+    gps = {3: "GPS 3D", 2: "GPS 2D"}.get(snap.gps.mode, "GPS --")
+    battery = snap.system.battery
+    low = battery is not None and battery <= LOW_BATTERY
+    lights = [
+        (name, LINE_BRIGHT if off else OK if radio.state == "ok" else ERROR)
+        for name, radio in zip(("2.4G", "5G", "BT"), snap.radios)
+    ]
+    lights.append((gps, LINE_BRIGHT if off else OK if snap.gps.mode >= 2 else WARN))
+    lights.append(("BAT --" if battery is None else f"{battery:.0f}%", ERROR if low else LINE_BRIGHT))
+    gap = 8
+    width = (WIDTH - 2 * MARGIN - gap * (len(lights) - 1)) // len(lights)
+    for index, (name, shade) in enumerate(lights):
+        light(screen, pygame.Rect(MARGIN + index * (width + gap), 384, width, 60), name, shade)
+    write(screen, "tap for details", (WIDTH // 2, 462), 20, FAINT, anchor="center")
+    return [(screen.get_rect(), "page:DRIVE")]
+
+
 DRAW = {
+    "GLANCE": draw_glance,
     "DRIVE": draw_drive,
     "NEARBY": draw_nearby,
     "DEVICE": draw_device,
@@ -737,6 +816,8 @@ def draw(screen: pygame.Surface, snap: Snapshot, view: View, name: str) -> Butto
     """One page, and what on it can be tapped."""
     screen.fill(BACKGROUND)
     buttons = DRAW[view.page](screen, snap, view)
+    if view.page == "GLANCE":  # the whole screen, without the bars
+        return buttons
     header(screen, snap, name)
     buttons += tabs(screen, view.page)
     screen.blit(scanlines(), (0, 0))

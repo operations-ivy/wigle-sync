@@ -154,6 +154,7 @@ as it happens, in the console's look. `HDMI_DISPLAY=1` in
 
 | Page | Shows |
 | --- | --- |
+| GLANCE | The one on show while driving: a band that's green when all is well, amber without a fix and red for an alert or a fault; Wi-Fi and Bluetooth counts; a block each for the radios, the GPS and the battery. A tap anywhere opens the rest |
 | DRIVE | Wi-Fi and Bluetooth devices this Kismet run, the GPS fix, speed, new devices per minute for 30 minutes, each radio's packets a second, and one line: an alert (LED2's kinds, and follows-me), else what's wrong, else the newest network |
 | NEARBY | Everything heard in the last minute, newest or strongest first: band, channel, security, signal |
 | a device (tap its row on NEARBY) | Its signal second by second for a minute, address, maker, channel, packets, Kismet's alerts about it. **HUNT** locks the band's radio to its channel until you leave the page |
@@ -163,7 +164,8 @@ as it happens, in the console's look. `HDMI_DISPLAY=1` in
 | SKY | The satellites where they are in the sky, filled when used in the fix; heading, altitude, HDOP |
 | SYSTEM | Temperature, battery, power, memory, the card's free space, the clock; Kismet's version and memory, this log's size, sessions waiting for the sync |
 
-Tap the bottom row for a page; DRIVE's bottom line opens the page that explains
+The details go back to GLANCE after 30 seconds untouched at 8 mph or more, unless
+a hunt is on. Tap the bottom row for a page; DRIVE's bottom line opens the page that explains
 it. Parked at home with Kismet stopped and untouched for 10 minutes, it shows a
 dim clock until a tap or the next drive.
 
