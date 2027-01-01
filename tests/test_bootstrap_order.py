@@ -15,6 +15,7 @@ LOGIN_LOADERS = {
     "eink": "eink/setup-eink.sh",
     "leds": "leds/setup-leds.sh",
     "ap": "ap/setup-ap.sh",
+    "display": "display/setup-display.sh",
 }
 
 
@@ -31,6 +32,7 @@ def test_kismet_login_before_the_units_that_load_it(step):
 
 
 def test_every_unit_that_loads_the_login_is_listed():
-    loaders = {unit.relative_to(PI).parts[0] for unit in PI.rglob("*.service")
-               if "kismet_httpd.conf" in unit.read_text()}
+    loaders = {
+        unit.relative_to(PI).parts[0] for unit in PI.rglob("*.service") if "kismet_httpd.conf" in unit.read_text()
+    }
     assert loaders <= LOGIN_LOADERS.keys()

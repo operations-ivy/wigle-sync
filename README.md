@@ -146,6 +146,44 @@ set by the setup script to a random password, kept only on the Pi in
 `~/.kismet/kismet_httpd.conf` (user `wigle`); before that, whoever reached
 port 2501 first could choose it.
 
+### The dashboard on brick69's touchscreen
+
+A 5" HDMI touchscreen (EDID name `MPI5008`, 800x480, 2027-01-01) shows the drive
+as it happens, in the console's look. `HDMI_DISPLAY=1` in
+`/etc/default/kismet-pi` has `bootstrap.sh` run `pi/display/setup-display.sh`.
+
+| Page | Shows |
+| --- | --- |
+| DRIVE | Wi-Fi and Bluetooth devices this Kismet run, the GPS fix, speed, new devices per minute for 30 minutes, each radio's packets a second, and one line: an alert (LED2's kinds, and follows-me), else what's wrong, else the newest network |
+| NEARBY | Everything heard in the last minute, newest or strongest first: band, channel, security, signal |
+| a device (tap its row on NEARBY) | Its signal second by second for a minute, address, maker, channel, packets, Kismet's alerts about it. **HUNT** locks the band's radio to its channel until you leave the page |
+| CHANNELS | Packets in the last minute and networks heard, by channel, per band |
+| RADIOS | Each Kismet source: hopping or locked, packets, drops, its error; PAUSE, RESUME, REOPEN, HOP, and **CONNECT** for one plugged in after Kismet started (Kismet skips those, and captures without them) |
+| ALERTS | Kismet's own intrusion alerts for the last hour (its `WARDRIVING` startup notice left out) and its log |
+| SKY | The satellites where they are in the sky, filled when used in the fix; heading, altitude, HDOP |
+| SYSTEM | Temperature, battery, power, memory, the card's free space, the clock; Kismet's version and memory, this log's size, sessions waiting for the sync |
+
+Tap the bottom row for a page; DRIVE's bottom line opens the page that explains
+it. Parked at home with Kismet stopped and untouched for 10 minutes, it shows a
+dim clock until a tap or the next drive.
+
+- **Kismet's API** (`drive_data.py`; on localhost, with the `wigle` login) gives
+  all of it but the GPS and the Pi's own numbers. Two things it lets through that
+  the dashboard doesn't: `set_channel` takes a channel that doesn't exist, and
+  `add_source` adds a source it already has a second time.
+- A hunt's radio hears only that channel. Leaving the page, or stopping the
+  service, sets it hopping again; after a crash the next start does.
+- **The picture** needs no driver: the panel gives its one mode over HDMI.
+- **Touch** is an XPT2046 on the header (SPI0 CS1, pen on GPIO25), with the
+  kernel's own `ads7846` overlay. Don't run the vendor's `LCD-show`: it replaces
+  the whole `config.txt`, the LEDs' and the PiSugar's lines with it. Its
+  calibration is on lines of its own there: the firmware cuts a line at 98
+  characters.
+- `drive-display.service` draws with pygame over KMS/DRM, as `zaphod`: no
+  desktop or browser. Its journal says when Kismet comes and goes and where taps
+  land, never what was heard.
+- `python3 drive-display.py --demo <folder>` draws every page from made-up data.
+
 ### The phone AP
 
 Away from home, the onboard radio (`wlan_host`) becomes a phone AP, so Kismet's

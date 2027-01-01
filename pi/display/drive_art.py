@@ -1,0 +1,735 @@
+"""drive-display's screens, drawn with pygame in the Retro CRT theme
+(homelab-context docs/theme.md; the console's look, templates/console.html).
+
+draw() paints one of PAGES for a Snapshot and returns what can be tapped.
+Terminus is a bitmap design: it's sharp only at the sizes in the font
+(12 to 32) and their multiples, drawn without antialiasing."""
+
+from __future__ import annotations
+
+import functools
+import math
+import time
+from dataclasses import dataclass
+
+import pygame
+from drive_data import alert_label
+from drive_data import Channel
+from drive_data import Device
+from drive_data import Event
+from drive_data import hunter
+from drive_data import MEDIUM
+from drive_data import MINUTES
+from drive_data import Radio
+from drive_data import Satellite
+from drive_data import Snapshot
+
+SIZE = WIDTH, HEIGHT = 800, 480
+FONT = "/usr/share/fonts/truetype/terminus/TerminusTTF-4.46.0.ttf"
+PAGES = ("DRIVE", "NEARBY", "CHANNELS", "RADIOS", "ALERTS", "SKY", "SYSTEM")
+
+BACKGROUND = "#111318"
+PANEL = "#161b24"
+RAISED = "#1a202b"
+LINE = "#262e3b"
+LINE_BRIGHT = "#3a4350"
+TEXT = "#93b3d7"
+DIM = "#6f86a3"
+FAINT = "#5a6a80"
+BLUE = "#3e9fe1"  # Wi-Fi
+VIOLET = "#9b60e4"  # Bluetooth
+OK = "#6fb3a0"
+WARN = "#cfd2a8"
+ERROR = "#c25f73"
+
+MARGIN = 10
+HEADER = 46
+TABS = pygame.Rect(0, 426, WIDTH, 54)
+BODY = pygame.Rect(MARGIN, HEADER + 8, WIDTH - 2 * MARGIN, TABS.top - HEADER - 16)
+ROWS = 7  # on NEARBY, each tall enough to tap
+LOW_BATTERY = 20  # percent, as the handheld's screen
+HOT = 65  # degrees C, as LED3's orange
+
+
+@dataclass(frozen=True)
+class View:
+    """What the taps have chosen."""
+
+    page: str = "DRIVE"
+    strongest: bool = False  # NEARBY: by signal, not the newest first
+    offset: int = 0  # NEARBY: rows paged past
+    key: str = ""  # DEVICE: the one opened
+
+
+Buttons = list[tuple[pygame.Rect, str]]
+
+
+@functools.cache
+def font(size: int) -> pygame.font.Font:
+    try:
+        return pygame.font.Font(FONT, size)
+    except FileNotFoundError:  # not on a Pi: the tests
+        return pygame.font.Font(None, size)
+
+
+@functools.lru_cache(maxsize=512)
+def words(text: str, size: int, color: str) -> pygame.Surface:
+    return font(size).render(text, False, color)
+
+
+@functools.lru_cache(maxsize=64)
+def glow(text: str, size: int, color: str) -> pygame.Surface:
+    """The text's halo, as the console's text-shadow: itself, blurred."""
+    lit = words(text, size, color)
+    halo = pygame.Surface((lit.get_width() + 24, lit.get_height() + 24), pygame.SRCALPHA)
+    halo.blit(lit, (12, 12))
+    small = pygame.transform.smoothscale(halo, (max(1, halo.get_width() // 6), max(1, halo.get_height() // 6)))
+    halo = pygame.transform.smoothscale(small, halo.get_size())
+    halo.set_alpha(120)
+    return halo
+
+
+@functools.cache
+def scanlines() -> pygame.Surface:
+    lines = pygame.Surface(SIZE, pygame.SRCALPHA)
+    for top in range(0, HEIGHT, 3):
+        pygame.draw.line(lines, (0, 0, 0, 46), (0, top), (WIDTH, top))
+    return lines
+
+
+@functools.cache
+def rainbow() -> pygame.Surface:
+    """The console's 2 px gradient along the top."""
+    strip = pygame.Surface((4, 1))
+    for left, color in enumerate((VIOLET, BLUE, "#b98af0", VIOLET)):
+        strip.set_at((left, 0), color)
+    return pygame.transform.smoothscale(strip, (WIDTH, 2))
+
+
+def write(
+    screen, text: str, at, size: int = 20, color: str = TEXT, *, anchor: str = "topleft", halo=False
+) -> pygame.Rect:
+    """Text with the named corner (or side) of its box at a point."""
+    lit = words(text, size, color)
+    box = lit.get_rect(**{anchor: at})
+    if halo:
+        screen.blit(glow(text, size, color), (box.left - 12, box.top - 12))
+    screen.blit(lit, box)
+    return box
+
+
+def fit(text: str, size: int, width: int) -> str:
+    """The text, cut with ".." to a width in pixels. What a stranger named a
+    network can hold anything, so unprintable characters become dots."""
+    text = "".join(char if char.isprintable() else "." for char in text)
+    if font(size).size(text)[0] <= width:
+        return text
+    while text and font(size).size(text + "..")[0] > width:
+        text = text[:-1]
+    return text + ".."
+
+
+def panel(screen, box: pygame.Rect, title: str = "", note: str = "", edge: str = LINE) -> None:
+    pygame.draw.rect(screen, PANEL, box, border_radius=5)
+    pygame.draw.rect(screen, edge, box, width=1, border_radius=5)
+    if title:
+        write(screen, title, (box.left + 12, box.top + 8), 18, DIM)
+    if note:
+        write(screen, note, (box.right - 12, box.top + 8), 18, FAINT, anchor="topright")
+
+
+def tile(screen, box: pygame.Rect, label: str, value: str, note: str, color: str, size: int = 56) -> None:
+    panel(screen, box, label)
+    while size > 32 and font(size).size(value)[0] > box.width - 20:
+        size -= 8
+    write(screen, value, (box.left + 12, box.centery + 2), size, color, anchor="midleft", halo=True)
+    write(screen, fit(note, 18, box.width - 20), (box.left + 12, box.bottom - 8), 18, DIM, anchor="bottomleft")
+
+
+def mode(snap: Snapshot) -> tuple[str, str]:
+    """What the Pi is doing, in a word, and its color."""
+    if snap.kismet_up:
+        return ("HOME", WARN) if snap.system.home else ("WARDRIVING", OK)
+    return ("PARKED", DIM) if snap.system.home else ("KISMET DOWN", ERROR)
+
+
+def troubles(snap: Snapshot) -> list[str]:
+    """What's wrong with what a drive needs. Parked at home, Kismet and the
+    radios are off on purpose, and the GPS hears nothing indoors."""
+    found = []
+    battery = snap.system.battery
+    if battery is not None and battery <= LOW_BATTERY:
+        found.append(f"battery at {battery:.0f}%")
+    if snap.system.under_voltage:
+        found.append("under-voltage")
+    if not snap.kismet_up:
+        return found if snap.system.home else [*found, "Kismet isn't answering"]
+    found += [f"{radio.label} radio {radio.state}" for radio in snap.radios if radio.state != "ok"]
+    if snap.gps.mode == 0:
+        found.append("GPS not answering")
+    found += [f"Kismet alert {event.title}" for event in snap.kismet_alerts if serious(event, snap.now)][:1]
+    return found
+
+
+def serious(event: Event, now: float) -> bool:
+    """One of Kismet's alerts bad and recent enough to bring up on DRIVE."""
+    return (event.severity or 0) >= MEDIUM and now - event.when < 120
+
+
+def header(screen, snap: Snapshot, name: str) -> None:
+    pygame.draw.rect(screen, RAISED, (0, 0, WIDTH, HEADER))
+    pygame.draw.line(screen, LINE_BRIGHT, (0, HEADER), (WIDTH, HEADER))
+    screen.blit(rainbow(), (0, 0))
+    title = write(screen, name, (MARGIN + 2, 25), 32, TEXT, anchor="midleft", halo=True)
+    label, color = mode(snap)
+    chip = words(label, 18, color).get_rect(midleft=(title.right + 26, 25))
+    pygame.draw.rect(screen, color, chip.inflate(16, 8), width=1, border_radius=3)
+    write(screen, label, chip.topleft, 18, color)
+
+    synced = snap.system.clock_synced
+    clock = time.strftime("%H:%M", time.localtime(snap.now)) + ("" if synced else "?")
+    left = write(screen, clock, (WIDTH - MARGIN - 2, 25), 32, TEXT if synced else WARN, anchor="midright").left
+    battery, heat = snap.system.battery, snap.system.temperature
+    if battery is not None:
+        color = ERROR if battery <= LOW_BATTERY else DIM
+        left = write(screen, f"BAT {battery:.0f}%", (left - 22, 25), 20, color, anchor="midright").left
+    if heat is not None:
+        write(screen, f"{heat:.0f}°C", (left - 22, 25), 20, ERROR if heat >= HOT else DIM, anchor="midright")
+
+
+def tabs(screen, page: str) -> Buttons:
+    """The pages along the bottom, each a finger wide."""
+    width = WIDTH // len(PAGES)
+    buttons = []
+    for index, name in enumerate(PAGES):
+        box = pygame.Rect(index * width, TABS.top, width, TABS.height)
+        here = name == page or (name, page) == ("NEARBY", "DEVICE")
+        pygame.draw.rect(screen, RAISED if here else BACKGROUND, box)
+        pygame.draw.line(screen, BLUE if here else LINE_BRIGHT, box.topleft, box.topright, 3 if here else 1)
+        write(screen, name, box.center, 20, TEXT if here else DIM, anchor="center", halo=here)
+        buttons.append((box, f"page:{name}"))
+    return buttons
+
+
+def minute_bars(screen, box: pygame.Rect, title: str, counts: tuple[int, ...], color: str) -> None:
+    """New devices per minute, now on the right, on a scale of its own."""
+    panel(screen, box, title, f"{counts[-1] if counts else 0} this minute")
+    plot = pygame.Rect(box.left + 12, box.top + 32, box.width - 62, box.height - 42)
+    top = max(5, *counts) if counts else 5
+    pygame.draw.line(screen, LINE, plot.topleft, plot.topright)
+    pygame.draw.line(screen, LINE_BRIGHT, plot.bottomleft, plot.bottomright)
+    write(screen, str(top), (box.right - 12, plot.top + 2), 18, FAINT, anchor="topright")
+    step = plot.width / MINUTES
+    for back, count in enumerate(reversed(counts)):
+        if count:
+            height = max(2, round(count / top * plot.height))
+            left = plot.right - round((back + 1) * step)
+            bar = pygame.Rect(left, plot.bottom - height, round(step) - 2, height)
+            pygame.draw.rect(screen, color, bar, border_top_left_radius=2, border_top_right_radius=2)
+
+
+def radio_rows(screen, box: pygame.Rect, radios: tuple[Radio, ...], parked: bool) -> None:
+    """Each capture radio, green and its packets a second or red and what's
+    wrong; all plain "off" when parked, as Kismet is stopped on purpose."""
+    panel(screen, box, "RADIOS", "packets/s")
+    height = (box.height - 38) // len(radios)
+    for index, radio in enumerate(radios):
+        middle = box.top + 34 + index * height + height // 2
+        good = radio.state == "ok"
+        color = OK if good else (FAINT if parked else ERROR)
+        pygame.draw.circle(screen, color, (box.left + 20, middle), 6, width=0 if good else 2)
+        write(screen, radio.label, (box.left + 36, middle), 20, TEXT, anchor="midleft")
+        rate = "--" if radio.rate is None else f"{radio.rate:.0f}"
+        if radio.channel:
+            rate = f"ch {radio.channel}  {rate}"
+        value = rate if good else ("off" if parked else radio.state.upper())
+        write(screen, value, (box.right - 12, middle), 20, DIM if good else color, anchor="midright")
+
+
+def strip(screen, box: pygame.Rect, snap: Snapshot) -> None:
+    """One line under DRIVE: an alert, then trouble, then the newest network."""
+    alerts, wrong = snap.alerts, troubles(snap)
+    if alerts:
+        flash = int(snap.now) % 2 == 0
+        pygame.draw.rect(screen, ERROR if flash else "#4a2630", box, border_radius=5)
+        more = f"  +{len(alerts) - 1} more" if len(alerts) > 1 else ""
+        signal = f"  {alerts[0].signal} dBm" if alerts[0].signal else ""
+        text = fit(alert_label(alerts[0].alert) + signal + more, 24, box.width - 24)
+        write(screen, text, (box.left + 12, box.centery), 24, BACKGROUND if flash else TEXT, anchor="midleft")
+        return
+    if wrong:
+        panel(screen, box, edge=ERROR)
+        text = fit("CHECK: " + ", ".join(wrong), 20, box.width - 24)
+        write(screen, text, (box.left + 12, box.centery), 20, ERROR, anchor="midleft")
+        return
+    panel(screen, box)
+    newest = max(
+        (device for device in snap.devices if device.phy == "wifi"), key=lambda device: device.first, default=None
+    )
+    if newest is None:
+        idle = "Parked at home, Kismet stopped." if not snap.kismet_up else "Listening ..."
+        write(screen, idle, (box.left + 12, box.centery), 20, DIM, anchor="midleft")
+        return
+    label = write(screen, "NEWEST", (box.left + 12, box.centery), 18, FAINT, anchor="midleft")
+    detail = f"{newest.band} GHz  {newest.security}  {age(snap.now - newest.first)}"
+    right = write(screen, detail, (box.right - 12, box.centery), 18, DIM, anchor="midright").left
+    name = fit(newest.name, 20, right - label.right - 28)
+    write(screen, name, (label.right + 14, box.centery), 20, TEXT, anchor="midleft")
+
+
+def age(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return f"{seconds}s"
+    return f"{seconds // 60}m" if seconds < 3600 else f"{seconds // 3600}h"
+
+
+def fix(snap: Snapshot) -> tuple[str, str]:
+    """The GPS fix in a word, and its color."""
+    return {3: ("3D", OK), 2: ("2D", WARN), 1: ("NO FIX", WARN)}.get(snap.gps.mode, ("--", ERROR))
+
+
+def draw_drive(screen, snap: Snapshot, view: View) -> Buttons:
+    gap, height = 8, 132
+    width = (BODY.width - 3 * gap) // 4
+    boxes = [pygame.Rect(BODY.left + index * (width + gap), BODY.top, width, height) for index in range(4)]
+    tile(screen, boxes[0], "WI-FI", f"{snap.wifi_total:,}", f"{snap.heard('wifi')} last minute", BLUE)
+    tile(screen, boxes[1], "BLUETOOTH", f"{snap.bluetooth_total:,}", f"{snap.heard('bluetooth')} last minute", VIOLET)
+    word, color = fix(snap)
+    tile(screen, boxes[2], "GPS", word, f"{snap.gps.used} of {snap.gps.seen} sats", color)
+    speed = "--" if snap.gps.speed is None else f"{snap.gps.speed:.0f}"
+    tile(screen, boxes[3], "SPEED", speed, f"mph {compass(snap.gps.heading)}".strip(), TEXT)
+
+    foot = pygame.Rect(BODY.left, BODY.bottom - 44, BODY.width, 44)
+    middle = pygame.Rect(BODY.left, BODY.top + height + gap, BODY.width, foot.top - BODY.top - height - 2 * gap)
+    chart_width = 2 * width + gap + 60
+    half = (middle.height - gap) // 2
+    upper = pygame.Rect(middle.left, middle.top, chart_width, half)
+    minute_bars(screen, upper, "NEW WI-FI, 30 MIN", snap.wifi_minutes, BLUE)
+    minute_bars(screen, upper.move(0, half + gap), "NEW BLUETOOTH, 30 MIN", snap.bluetooth_minutes, VIOLET)
+    left = middle.left + chart_width + gap
+    radio_rows(
+        screen,
+        pygame.Rect(left, middle.top, middle.right - left, 2 * half + gap),
+        snap.radios,
+        mode(snap)[0] == "PARKED",
+    )
+    strip(screen, foot, snap)
+    if snap.alerts:
+        page = "NEARBY"
+    elif snap.kismet_up and any(radio.state != "ok" for radio in snap.radios):
+        page = "RADIOS"
+    else:
+        page = "SYSTEM" if troubles(snap) else "NEARBY"
+    return [(foot, f"page:{page}")]
+
+
+def compass(heading: float | None) -> str:
+    if heading is None:
+        return ""
+    return ("N", "NE", "E", "SE", "S", "SW", "W", "NW")[round(heading / 45) % 8]
+
+
+def signal_bars(screen, at: tuple[int, int], signal: int | None) -> None:
+    """Five bars from -90 to -50 dBm, from their bottom left corner."""
+    full = 0 if signal is None else min(5, max(1, (signal + 100) // 10))
+    for index in range(5):
+        height = 5 + 4 * index
+        bar = pygame.Rect(at[0] + index * 8, at[1] - height, 6, height)
+        pygame.draw.rect(screen, BLUE if index < full else LINE_BRIGHT, bar)
+
+
+def button(screen, box: pygame.Rect, text: str, on: bool = False) -> None:
+    pygame.draw.rect(screen, RAISED, box, border_radius=4)
+    pygame.draw.rect(screen, BLUE if on else LINE_BRIGHT, box, width=1, border_radius=4)
+    write(screen, text, box.center, 20, TEXT if on else DIM, anchor="center")
+
+
+def ordered(devices: tuple[Device, ...], strongest: bool) -> list[Device]:
+    """NEARBY's order: alerts first, then the strongest or the newest."""
+    if strongest:
+        return sorted(devices, key=lambda device: (not device.alert, -(device.signal or -999), device.name))
+    return sorted(devices, key=lambda device: (not device.alert, -device.first, device.name))
+
+
+def draw_nearby(screen, snap: Snapshot, view: View) -> Buttons:
+    bar = pygame.Rect(BODY.left, BODY.top, BODY.width, 46)
+    newest = pygame.Rect(bar.left, bar.top, 130, bar.height)
+    strongest = newest.move(138, 0).inflate(20, 0).move(10, 0)
+    down = pygame.Rect(bar.right - 84, bar.top, 84, bar.height)
+    up = down.move(-92, 0)
+    button(screen, newest, "NEWEST", not view.strongest)
+    button(screen, strongest, "STRONGEST", view.strongest)
+    button(screen, up, "UP")
+    button(screen, down, "DOWN")
+    devices = ordered(snap.devices, view.strongest)
+    offset = min(view.offset, max(0, (len(devices) - 1) // ROWS * ROWS))
+    shown = devices[offset : offset + ROWS]
+    place = f"{offset + 1}-{offset + len(shown)} of {len(devices)}" if shown else "none"
+    write(screen, place, (up.left - 16, bar.centery), 20, DIM, anchor="midright")
+
+    table = pygame.Rect(BODY.left, bar.bottom + 8, BODY.width, BODY.bottom - bar.bottom - 8)
+    panel(screen, table)
+    if not shown:
+        text = "Nothing heard in the last minute." if snap.kismet_up else "Kismet isn't running."
+        write(screen, text, table.center, 20, DIM, anchor="center")
+    height = (table.height - 8) // ROWS
+    rows: Buttons = []
+    for index, device in enumerate(shown):
+        top = table.top + 4 + index * height
+        middle = top + height // 2
+        if index:
+            pygame.draw.line(screen, LINE, (table.left + 8, top), (table.right - 8, top))
+        color = ERROR if device.alert else (BLUE if device.phy == "wifi" else VIOLET)
+        pygame.draw.rect(screen, color, (table.left + 8, top + 6, 4, height - 11))
+        rows.append((pygame.Rect(table.left, top, table.width, height), f"open:{device.key}"))
+        name = f"! {alert_label(device.alert)}" if device.alert else device.name
+        write(
+            screen, fit(name, 20, 350), (table.left + 22, middle), 20, ERROR if device.alert else TEXT, anchor="midleft"
+        )
+        where = f"{device.band} GHz {device.channel}" if device.phy == "wifi" else "Bluetooth"
+        write(screen, fit(where, 18, 130), (table.left + 388, middle), 18, DIM, anchor="midleft")
+        color = WARN if device.security in ("OPEN", "WEP") else DIM
+        write(screen, device.security, (table.left + 528, middle), 18, color, anchor="midleft")
+        signal_bars(screen, (table.left + 592, middle + 10), device.signal)
+        level = "--" if device.signal is None else str(device.signal)
+        write(screen, level, (table.left + 684, middle), 18, DIM, anchor="midright")
+        write(screen, age(snap.now - device.first), (table.right - 12, middle), 18, DIM, anchor="midright")
+    return [(newest, "sort:newest"), (strongest, "sort:strongest"), (up, "rows:up"), (down, "rows:down")] + rows
+
+
+def sky_point(sat: Satellite, center: tuple[int, int], radius: int) -> tuple[int, int]:
+    """Where a satellite is on the plot: north up, overhead in the middle."""
+    out = radius * (90 - min(90.0, max(0.0, sat.elevation))) / 90
+    angle = math.radians(sat.azimuth)
+    return round(center[0] + out * math.sin(angle)), round(center[1] - out * math.cos(angle))
+
+
+def draw_sky(screen, snap: Snapshot, view: View) -> Buttons:
+    plot = pygame.Rect(BODY.left, BODY.top, BODY.height, BODY.height)
+    panel(screen, plot)
+    center, radius = plot.center, plot.width // 2 - 30
+    for part in (1, 2, 3):
+        pygame.draw.circle(screen, LINE_BRIGHT if part == 3 else LINE, center, radius * part // 3, width=1)
+    pygame.draw.line(screen, LINE, (center[0] - radius, center[1]), (center[0] + radius, center[1]))
+    pygame.draw.line(screen, LINE, (center[0], center[1] - radius), (center[0], center[1] + radius))
+    for text, across, down in (("N", 0, -1), ("E", 1, 0), ("S", 0, 1), ("W", -1, 0)):
+        at = center[0] + across * (radius + 15), center[1] + down * (radius + 15)
+        write(screen, text, at, 20, DIM, anchor="center")
+    # gpsd gives 0, 0 for a satellite it can't place yet.
+    placed = [sat for sat in snap.gps.satellites if sat.azimuth or sat.elevation]
+    for sat in placed:
+        at = sky_point(sat, center, radius)
+        pygame.draw.circle(screen, PANEL, at, 10)
+        pygame.draw.circle(screen, OK if sat.used else FAINT, at, 8, width=0 if sat.used else 2)
+    if not placed:
+        write(screen, "Looking for satellites ...", center, 20, WARN, anchor="center")
+
+    side = pygame.Rect(plot.right + 8, BODY.top, BODY.right - plot.right - 8, BODY.height)
+    gps = snap.gps
+    word, color = fix(snap)
+    gap = 8
+    width, height = (side.width - gap) // 2, (side.height - 2 * gap) // 3
+    cells = (
+        ("FIX", word, f"{gps.used} used, {gps.seen} seen", color),
+        ("SPEED", "--" if gps.speed is None else f"{gps.speed:.0f}", "mph", TEXT),
+        ("HEADING", compass(gps.heading) or "--", "" if gps.heading is None else f"{gps.heading:.0f}°", TEXT),
+        ("ALTITUDE", "--" if gps.altitude is None else f"{gps.altitude:,.0f}", "feet", TEXT),
+        ("PRECISION", "--" if gps.hdop is None else f"{gps.hdop:.1f}", "HDOP, low is good", TEXT),
+        ("SIGNAL", str(round(max((sat.strength for sat in gps.satellites), default=0))), "dBHz, the best one", TEXT),
+    )
+    for index, (label, value, note, ink) in enumerate(cells):
+        at = side.left + index % 2 * (width + gap), side.top + index // 2 * (height + gap)
+        tile(screen, pygame.Rect(at, (width, height)), label, value, note, ink, size=40)
+    return []
+
+
+def draw_system(screen, snap: Snapshot, view: View) -> Buttons:
+    system = snap.system
+    wrong = troubles(snap)
+
+    def known(value: float | None, form: str) -> str:
+        return "--" if value is None else form.format(value)
+
+    hours, minutes = divmod(int(system.uptime) // 60, 60)
+    columns = (
+        (
+            "THE PI",
+            ("Temperature", known(system.temperature, "{:.0f} °C"), (system.temperature or 0) >= HOT),
+            ("Battery", known(system.battery, "{:.0f}%"), system.battery is not None and system.battery <= LOW_BATTERY),
+            ("Power", {None: "--", False: "good", True: "LOW"}[system.under_voltage], bool(system.under_voltage)),
+            ("Load", known(system.load, "{:.2f}"), False),
+            ("Memory free", known(system.memory_free, "{} MB"), (system.memory_free or 999) < 80),
+            ("Up", f"{hours}h {minutes:02d}m", False),
+            ("Card free", known(system.disk_free, "{:.1f} GB"), (system.disk_free or 999) < 4),
+            ("Clock", "synced" if system.clock_synced else "not synced", not system.clock_synced),
+        ),
+        (
+            "THE CAPTURE",
+            ("Kismet", "running" if snap.kismet_up else "stopped", not snap.kismet_up and not system.home),
+            ("Version", snap.server.version.partition("-")[0] or "--", False),
+            ("Running for", age(snap.now - snap.server.started) if snap.server.started else "--", False),
+            ("Its memory", f"{snap.server.memory} MB" if snap.server.memory else "--", False),
+            ("Radios", f"{sum(radio.state == 'ok' for radio in snap.radios)} of {len(snap.radios)}", False),
+            ("Devices", f"{snap.wifi_total + snap.bluetooth_total:,}", False),
+            ("This log", f"{system.log_bytes / 1e6:,.1f} MB", False),
+            ("Waiting to sync", str(system.sessions), False),
+        ),
+    )
+    gap, foot = 8, 44
+    width = (BODY.width - gap) // 2
+    for index, (title, *rows) in enumerate(columns):
+        box = pygame.Rect(BODY.left + index * (width + gap), BODY.top, width, BODY.height - foot - gap)
+        panel(screen, box, title)
+        for row, (label, value, bad) in enumerate(rows):
+            middle = box.top + 50 + row * 32
+            write(screen, label, (box.left + 12, middle), 20, DIM, anchor="midleft")
+            write(screen, value, (box.right - 12, middle), 20, ERROR if bad else TEXT, anchor="midright")
+    box = pygame.Rect(BODY.left, BODY.bottom - foot, BODY.width, foot)
+    panel(screen, box, edge=ERROR if wrong else LINE)
+    text = fit("CHECK: " + ", ".join(wrong) if wrong else "Nothing needs a look.", 20, box.width - 24)
+    write(screen, text, (box.left + 12, box.centery), 20, ERROR if wrong else OK, anchor="midleft")
+    return []
+
+
+def notice(screen, box: pygame.Rect, text: str, idle: str) -> None:
+    """A line for how the last command went."""
+    panel(screen, box)
+    shown = fit(text or idle, 20, box.width - 24)
+    write(screen, shown, (box.left + 12, box.centery), 20, TEXT if text else FAINT, anchor="midleft")
+
+
+def signal_history(screen, box: pygame.Rect, levels: tuple[int | None, ...]) -> None:
+    """A minute of signal, a bar a second from -100 to -30 dBm, now on the
+    right; a gap is a second it wasn't heard."""
+    panel(screen, box, "SIGNAL, LAST MINUTE", "dBm")
+    plot = pygame.Rect(box.left + 50, box.top + 40, box.width - 62, box.height - 52)
+    for level in (-40, -60, -80):
+        height = plot.bottom - round((level + 100) / 70 * plot.height)
+        pygame.draw.line(screen, LINE, (plot.left, height), (plot.right, height))
+        write(screen, str(level), (plot.left - 8, height), 18, FAINT, anchor="midright")
+    pygame.draw.line(screen, LINE_BRIGHT, plot.bottomleft, plot.bottomright)
+    step = plot.width / 60
+    for back, level in enumerate(reversed(levels)):
+        if level is not None:
+            height = max(2, round((min(-30, max(-100, level)) + 100) / 70 * plot.height))
+            bar = pygame.Rect(plot.right - round((back + 1) * step), plot.bottom - height, round(step) - 2, height)
+            pygame.draw.rect(screen, BLUE, bar, border_top_left_radius=2, border_top_right_radius=2)
+
+
+def draw_device(screen, snap: Snapshot, view: View) -> Buttons:
+    """One device. HUNT keeps the radio on its channel, so it's heard all
+    the time and the signal can be followed to it; leaving lets go."""
+    back = pygame.Rect(BODY.left, BODY.top, 100, 46)
+    button(screen, back, "BACK")
+    buttons: Buttons = [(back, "page:NEARBY")]
+    detail = snap.detail
+    if detail is None:
+        write(
+            screen,
+            "Looking it up ..." if snap.kismet_up else "Kismet isn't running.",
+            BODY.center,
+            20,
+            DIM,
+            anchor="center",
+        )
+        return buttons
+    device = detail.device
+    hunt = pygame.Rect(BODY.right - 130, BODY.top, 130, 46)
+    if snap.hunting:
+        button(screen, hunt, "STOP", on=True)
+        buttons.append((hunt, f"do:release:{snap.hunting}"))
+    elif hunter(snap.radios, device):
+        button(screen, hunt, "HUNT")
+        buttons.append((hunt, "do:hunt:"))
+    color = ERROR if device.alert else TEXT
+    title = f"! {alert_label(device.alert)}" if device.alert else device.name
+    write(
+        screen,
+        fit(title, 28, hunt.left - back.right - 30),
+        (back.right + 16, back.centery),
+        28,
+        color,
+        anchor="midleft",
+        halo=True,
+    )
+
+    top, gap = back.bottom + 8, 8
+    left = pygame.Rect(BODY.left, top, 250, 130)
+    signal = "--" if device.signal is None else str(device.signal)
+    quiet = snap.now - detail.last
+    span = "" if detail.weakest is None else f"{detail.weakest} to {detail.strongest}"
+    tile(screen, left, "SIGNAL, dBm", signal, span, TEXT if quiet < 10 else FAINT, size=64)
+    chart = pygame.Rect(left.right + gap, top, BODY.right - left.right - gap, 130)
+    signal_history(screen, chart, detail.history)
+
+    facts = pygame.Rect(BODY.left, left.bottom + gap, BODY.width, BODY.bottom - left.bottom - 2 * gap - 44)
+    panel(screen, facts)
+    wifi = device.phy == "wifi"
+    rows = (
+        ("Address", detail.mac),
+        ("Maker", detail.maker or "--"),
+        ("Channel", f"{device.channel}, {device.band} GHz" if wifi else "Bluetooth"),
+        ("Security", device.security or "--"),
+        ("Last heard", age(quiet) + " ago"),
+        ("First heard", age(snap.now - device.first) + " ago"),
+        ("Packets", f"{detail.packets:,}"),
+        ("Alerts", str(detail.alerts)),
+    )
+    column = facts.width // 2
+    for index, (label, value) in enumerate(rows):
+        across = facts.left + 12 + index // 4 * column
+        middle = facts.top + 18 + index % 4 * ((facts.height - 12) // 4)
+        write(screen, label, (across, middle), 18, DIM, anchor="midleft")
+        write(screen, fit(value, 20, column - 150), (across + 126, middle), 20, TEXT, anchor="midleft")
+    idle = (
+        "HUNT holds a radio on its channel until you leave."
+        if wifi
+        else "A Bluetooth device has no one channel to hunt on."
+    )
+    notice(screen, pygame.Rect(BODY.left, BODY.bottom - 44, BODY.width, 44), snap.notice, idle)
+    return buttons
+
+
+def band_bars(screen, box: pygame.Rect, title: str, channels: list[Channel], locked: set[int]) -> None:
+    """A band's traffic by channel, with the networks heard on each above its
+    bar. A channel a radio is locked to is in the theme's warning color."""
+    networks = sum(channel.networks for channel in channels)
+    panel(screen, box, title, f"{networks} networks")
+    plot = pygame.Rect(box.left + 12, box.top + 54, box.width - 24, box.height - 80)
+    pygame.draw.line(screen, LINE_BRIGHT, plot.bottomleft, plot.bottomright)
+    if not channels:
+        write(screen, "Nothing heard yet.", plot.center, 20, DIM, anchor="center")
+        return
+    top = max(1, *(channel.packets for channel in channels))
+    step = min(64, plot.width / len(channels))
+    for index, channel in enumerate(channels):
+        middle = round(plot.left + (index + 0.5) * step)
+        height = max(2, round(channel.packets / top * plot.height)) if channel.packets else 0
+        bar = pygame.Rect(0, 0, min(24, round(step) - 2), height)
+        bar.midbottom = middle, plot.bottom
+        held = channel.number in locked
+        if height:
+            pygame.draw.rect(screen, WARN if held else BLUE, bar, border_top_left_radius=3, border_top_right_radius=3)
+        if channel.networks:
+            write(screen, str(channel.networks), (middle, plot.bottom - height - 3), 16, TEXT, anchor="midbottom")
+        write(screen, str(channel.number), (middle, plot.bottom + 4), 16, WARN if held else DIM, anchor="midtop")
+
+
+def draw_channels(screen, snap: Snapshot, view: View) -> Buttons:
+    height = (BODY.height - 8 - 22) // 2
+    low = [channel for channel in snap.channels if channel.band == "2.4"]
+    high = [channel for channel in snap.channels if channel.band != "2.4"]
+    locked = {int(radio.channel) for radio in snap.radios if radio.channel.isdigit()}
+    upper = pygame.Rect(BODY.left, BODY.top, BODY.width, height)
+    band_bars(screen, upper, "2.4 GHz", low, locked)
+    band_bars(screen, upper.move(0, height + 8), "5 GHz", high, locked)
+    key = "Bar: packets in the last minute, each band to its own scale. Number: networks heard."
+    write(screen, key, (BODY.left + 2, BODY.bottom), 16, FAINT, anchor="bottomleft")
+    return []
+
+
+# What a radio in each state can be told, and the button that tells it.
+ORDERS = {
+    "ok": ("PAUSE", "pause"),
+    "paused": ("RESUME", "resume"),
+    "error": ("REOPEN", "open"),
+    "off": ("REOPEN", "open"),
+    "missing": ("CONNECT", "connect"),
+}
+
+
+def draw_radios(screen, snap: Snapshot, view: View) -> Buttons:
+    gap, foot = 8, 44
+    height = (BODY.height - foot - gap) // len(snap.radios) - gap
+    buttons: Buttons = []
+    parked = mode(snap)[0] == "PARKED"
+    for index, radio in enumerate(snap.radios):
+        box = pygame.Rect(BODY.left, BODY.top + index * (height + gap), BODY.width, height)
+        good = radio.state == "ok"
+        color = OK if good else (FAINT if parked else WARN if radio.state == "paused" else ERROR)
+        panel(screen, box, edge=LINE if good or parked else color)
+        pygame.draw.circle(screen, color, (box.left + 20, box.top + 26), 6, width=0 if good else 2)
+        label = write(screen, radio.label, (box.left + 38, box.top + 26), 28, TEXT, anchor="midleft")
+        state = "off" if parked else radio.state
+        write(screen, state, (label.right + 16, box.top + 27), 20, color, anchor="midleft")
+        if radio.hopping:
+            tuning = f"hopping {len(radio.channels)} channels, {radio.hop_rate:g} a second"
+        else:
+            tuning = f"locked to channel {radio.channel}" if radio.channel else ""
+        rate = "" if radio.rate is None else f"{radio.rate:.0f} packets/s, "
+        counts = (
+            f"{rate}{radio.packets:,} in all, {radio.dropped:,} dropped"
+            if radio.uuid
+            else "Kismet doesn't have this one"
+        )
+        first = radio.reason or "  ".join(filter(None, (radio.hardware, tuning)))
+        write(screen, fit(first, 18, box.width - 190), (box.left + 38, box.top + 54), 18, DIM, anchor="midleft")
+        write(screen, fit(counts, 18, box.width - 190), (box.left + 38, box.top + 76), 18, DIM, anchor="midleft")
+        if snap.kismet_up:
+            text, verb = ("HOP", "release") if radio.channel and good else ORDERS[radio.state]
+            press = pygame.Rect(box.right - 132, box.centery - 24, 120, 48)
+            button(screen, press, text, on=not good or verb == "release")
+            buttons.append((press, f"do:{verb}:{radio.name}"))
+    idle = "CONNECT adds a radio plugged in after Kismet started." if snap.kismet_up else "Kismet isn't running."
+    notice(screen, pygame.Rect(BODY.left, BODY.bottom - foot, BODY.width, foot), snap.notice, idle)
+    return buttons
+
+
+def event_rows(
+    screen, box: pygame.Rect, title: str, note: str, events: tuple[Event, ...], now: float, idle: str
+) -> None:
+    panel(screen, box, title, note)
+    rows = (box.height - 36) // 25
+    if not events:
+        write(screen, idle, (box.left + 12, box.top + 48), 18, FAINT, anchor="midleft")
+    for index, event in enumerate(events[:rows]):
+        middle = box.top + 46 + index * 25
+        color = ERROR if event.error or (event.severity or 0) >= MEDIUM else DIM
+        write(screen, age(now - event.when), (box.left + 48, middle), 18, FAINT, anchor="midright")
+        text = f"{event.title}: {event.text}" if event.title else event.text
+        write(screen, fit(text, 18, box.width - 74), (box.left + 62, middle), 18, color, anchor="midleft")
+
+
+def draw_alerts(screen, snap: Snapshot, view: View) -> Buttons:
+    """What Kismet makes of the air (its own intrusion rules: floods, spoofed
+    networks, known exploits), and its log."""
+    upper = pygame.Rect(BODY.left, BODY.top, BODY.width, 166)
+    lower = pygame.Rect(BODY.left, upper.bottom + 8, BODY.width, BODY.bottom - upper.bottom - 8)
+    count = len(snap.kismet_alerts)
+    calm = "None in the last hour." if snap.kismet_up else "Kismet isn't running."
+    event_rows(screen, upper, "KISMET'S ALERTS", f"{count} in the last hour", snap.kismet_alerts, snap.now, calm)
+    event_rows(screen, lower, "KISMET'S LOG", "", snap.messages, snap.now, "Nothing yet.")
+    return []
+
+
+DRAW = {
+    "DRIVE": draw_drive,
+    "NEARBY": draw_nearby,
+    "DEVICE": draw_device,
+    "CHANNELS": draw_channels,
+    "RADIOS": draw_radios,
+    "ALERTS": draw_alerts,
+    "SKY": draw_sky,
+    "SYSTEM": draw_system,
+}
+
+
+def draw(screen: pygame.Surface, snap: Snapshot, view: View, name: str) -> Buttons:
+    """One page, and what on it can be tapped."""
+    screen.fill(BACKGROUND)
+    buttons = DRAW[view.page](screen, snap, view)
+    header(screen, snap, name)
+    buttons += tabs(screen, view.page)
+    screen.blit(scanlines(), (0, 0))
+    return buttons
+
+
+def draw_resting(screen: pygame.Surface, snap: Snapshot) -> None:
+    """Parked at home and left alone: a dim clock that moves every minute,
+    so the panel doesn't hold one picture for days."""
+    screen.fill("#000000")
+    minute = int(snap.now // 60)
+    at = 130 + minute * 97 % (WIDTH - 260), 70 + minute * 61 % (HEIGHT - 140)
+    write(screen, time.strftime("%H:%M", time.localtime(snap.now)), at, 64, LINE_BRIGHT, anchor="center")
+    write(screen, "parked, tap to wake", (at[0], at[1] + 46), 18, LINE_BRIGHT, anchor="center")
