@@ -791,6 +791,18 @@ files = [
 ]
 
 [[package]]
+name = "invoke"
+version = "3.0.4"
+description = "Pythonic task execution"
+optional = false
+python-versions = ">=3.9"
+groups = ["main"]
+files = [
+    {file = "invoke-3.0.4-py3-none-any.whl", hash = "sha256:cc0ccc3e4a49f14532a0ae27a37ce0fbfdf0589e6e4124c525b154e7fbd4b6ce"},
+    {file = "invoke-3.0.4.tar.gz", hash = "sha256:069f7a26d84a1a269979158ed8af142bb57b2ac506e4c07ca9ee6b63bac40206"},
+]
+
+[[package]]
 name = "itsdangerous"
 version = "2.2.0"
 description = "Safely pass data to untrusted environments and back."
@@ -1146,25 +1158,21 @@ files = [
 
 [[package]]
 name = "paramiko"
-version = "3.5.1"
+version = "5.1.0"
 description = "SSH2 protocol library"
 optional = false
-python-versions = ">=3.6"
+python-versions = ">=3.9"
 groups = ["main"]
 files = [
-    {file = "paramiko-3.5.1-py3-none-any.whl", hash = "sha256:43b9a0501fc2b5e70680388d9346cf252cfb7d00b0667c39e80eb43a408b8f61"},
-    {file = "paramiko-3.5.1.tar.gz", hash = "sha256:b2c665bc45b2b215bd7d7f039901b14b067da00f3a11e6640995fd58f2664822"},
+    {file = "paramiko-5.1.0-py3-none-any.whl", hash = "sha256:d9fe6d67a9d0bbf3eb85b051d26ab850b678c02d060f32915b944e5ca6d0d9e1"},
+    {file = "paramiko-5.1.0.tar.gz", hash = "sha256:239b5f9b2a53006cd54f83cf8495ee742083708ead947882c8dd2786de79f39b"},
 ]
 
 [package.dependencies]
 bcrypt = ">=3.2"
 cryptography = ">=3.3"
+invoke = ">=2.0"
 pynacl = ">=1.5"
-
-[package.extras]
-all = ["gssapi (>=1.4.1) ; platform_system != \"Windows\"", "invoke (>=2.0)", "pyasn1 (>=0.1.7)", "pywin32 (>=2.1.8) ; platform_system == \"Windows\""]
-gssapi = ["gssapi (>=1.4.1) ; platform_system != \"Windows\"", "pyasn1 (>=0.1.7)", "pywin32 (>=2.1.8) ; platform_system == \"Windows\""]
-invoke = ["invoke (>=2.0)"]
 
 [[package]]
 name = "platformdirs"
@@ -1740,4 +1748,4 @@ dev = ["pytest", "setuptools"]
 [metadata]
 lock-version = "2.1"
 python-versions = "^3.11"
-content-hash = "a08cf2ee1329517da7de655d56d0a94e4173f1330a539290435a06e5913376d6"
+content-hash = "a54e53f7fb9a5b26b9432ae7ffdde21158ea1cc894ff9db0e32369720bba0cd8"
